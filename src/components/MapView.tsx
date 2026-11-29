@@ -39,9 +39,11 @@ interface CityPoint {
 
 interface MapPalette {
   isDark: boolean;
+  bgTint: string;
   heatStops: [string, string, string, string];
   circleStroke: string;
   textColor: string;
+  textKey: "w" | "d";
   arcColor: string;
   legendBg: string;
   legendText: string;
@@ -54,9 +56,11 @@ function getMapPalette(theme: ThemeId): MapPalette {
   if (t.includes("volcano") || t.includes("lava") || t === "light") {
     return {
       isDark: false,
+      bgTint: "#f4f4f5",
       heatStops: ["#d4d4d8", "#71717a", "#27272a", "#09090b"],
       circleStroke: "#ffffff",
       textColor: "#ffffff",
+      textKey: "w",
       arcColor: "#18181b",
       legendBg: "rgba(255, 255, 255, 0.94)",
       legendText: "#111114",
@@ -65,9 +69,11 @@ function getMapPalette(theme: ThemeId): MapPalette {
   if (t.includes("nasa") || t.includes("space")) {
     return {
       isDark: true,
+      bgTint: "#0b0c10",
       heatStops: ["#3f3f46", "#71717a", "#d4d4d8", "#ffffff"],
       circleStroke: "#09090b",
       textColor: "#09090b",
+      textKey: "d",
       arcColor: "#d4d4d8",
       legendBg: "rgba(15, 16, 20, 0.92)",
       legendText: "#f4f4f5",
@@ -76,9 +82,11 @@ function getMapPalette(theme: ThemeId): MapPalette {
   if (t.includes("cream") || t.includes("bittersweet") || !isDark) {
     return {
       isDark: false,
+      bgTint: "#f6e7df",
       heatStops: ["#fda4af", "#f43f5e", "#ea580c", "#9f1239"],
       circleStroke: "#fff8f4",
       textColor: "#ffffff",
+      textKey: "w",
       arcColor: "#e11d48",
       legendBg: "rgba(255, 245, 239, 0.94)",
       legendText: "#1c1216",
@@ -86,21 +94,23 @@ function getMapPalette(theme: ThemeId): MapPalette {
   }
   return {
     isDark: true,
+    bgTint: "#0d071a",
     heatStops: ["#6366f1", "#ec4899", "#f97316", "#fde047"],
     circleStroke: "#0d071a",
     textColor: "#ffffff",
+    textKey: "w",
     arcColor: "#f472b6",
     legendBg: "rgba(13, 10, 24, 0.92)",
     legendText: "#f8fafc",
   };
 }
 
-function buildBasemapStyle(mode: BasemapMode, isDark: boolean): string | maplibregl.StyleSpecification {
+function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.StyleSpecification {
   if (mode === "satellite") {
     return {
       version: 8,
       sources: {
-        esri: {
+        esriSat: {
           type: "raster",
           tiles: [
             "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -109,9 +119,13 @@ function buildBasemapStyle(mode: BasemapMode, isDark: boolean): string | maplibr
           attribution: "Esri World Imagery",
         },
       },
-      layers: [{ id: "esri-sat", type: "raster", source: "esri" }],
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": "#090d16" } },
+        { id: "esri-sat", type: "raster", source: "esriSat" },
+      ],
     };
   }
+
   if (mode === "osm") {
     return {
       version: 8,
@@ -123,17 +137,78 @@ function buildBasemapStyle(mode: BasemapMode, isDark: boolean): string | maplibr
           attribution: "© OpenStreetMap",
         },
       },
-      layers: [{ id: "osm-tiles", type: "raster", source: "osm" }],
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
+        { id: "osm-tiles", type: "raster", source: "osm" },
+      ],
     };
   }
-  return isDark
-    ? "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
-    : "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+
+  const baseUrl = palette.isDark
+    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+
+  const refUrl = palette.isDark
+    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
+
+  return {
+    version: 8,
+    sources: {
+      esriBase: {
+        type: "raster",
+        tiles: [baseUrl],
+        tileSize: 256,
+        attribution: "Esri, HERE, Garmin",
+      },
+      esriRef: {
+        type: "raster",
+        tiles: [refUrl],
+        tileSize: 256,
+      },
+    },
+    layers: [
+      { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
+      {
+        id: "esri-base",
+        type: "raster",
+        source: "esriBase",
+        paint: {
+          "raster-opacity": 0.9,
+          "raster-contrast": palette.isDark ? 0.12 : 0.06,
+        },
+      },
+      {
+        id: "esri-ref",
+        type: "raster",
+        source: "esriRef",
+        paint: {
+          "raster-opacity": 0.58,
+        },
+      },
+    ],
+  };
+}
+
+function createLabelImageData(text: string, color: string): ImageData | null {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = color;
+  ctx.font = `800 ${text.length >= 3 ? 20 : 23}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, size / 2, size / 2 + 1);
+  return ctx.getImageData(0, 0, size, size);
 }
 
 function buildArcCoordinates(
-  from: [number, number], // [lng, lat]
-  to: [number, number],   // [lng, lat]
+  from: [number, number],
+  to: [number, number],
   steps = 28
 ): [number, number][] {
   const [x1, y1] = from;
@@ -159,8 +234,8 @@ function buildArcCoordinates(
 }
 
 const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number; pitch: number }> = {
-  pl: { center: [19.15, 52.05], zoom: 5.5, pitch: 24 },
-  eu: { center: [14.5, 50.2], zoom: 3.7, pitch: 18 },
+  pl: { center: [19.15, 52.05], zoom: 5.4, pitch: 22 },
+  eu: { center: [14.5, 50.2], zoom: 3.7, pitch: 16 },
   world: { center: [24.0, 32.0], zoom: 1.5, pitch: 0 },
 };
 
@@ -269,26 +344,56 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
   const cityPointsRef = useRef(cityPoints);
   cityPointsRef.current = cityPoints;
 
-  const paintLayers = (map: maplibregl.Map) => {
-    const [c1, c2, c3, c4] = palette.heatStops;
+  const paintStateRef = useRef({
+    palette,
+    geoData,
+    maxCount,
+    radius,
+    intensity,
+    showPoints,
+    showArcs,
+  });
+  paintStateRef.current = {
+    palette,
+    geoData,
+    maxCount,
+    radius,
+    intensity,
+    showPoints,
+    showArcs,
+  };
 
-    // 1. Sources
+  const paintLayers = (map: maplibregl.Map) => {
+    const {
+      palette: pal,
+      geoData: gd,
+      maxCount: mx,
+      radius: rad,
+      intensity: inten,
+      showPoints: sPts,
+      showArcs: sArcs,
+    } = paintStateRef.current;
+
+    const [c1, c2, c3, c4] = pal.heatStops;
+    const visPoints = sPts ? "visible" : "none";
+    const lblPrefix = `lbl-${pal.textKey}-`;
+
     if (!map.getSource("heat-source")) {
-      map.addSource("heat-source", { type: "geojson", data: geoData.citiesFC });
+      map.addSource("heat-source", { type: "geojson", data: gd.citiesFC });
     } else {
-      (map.getSource("heat-source") as maplibregl.GeoJSONSource).setData(geoData.citiesFC);
+      (map.getSource("heat-source") as maplibregl.GeoJSONSource).setData(gd.citiesFC);
     }
 
     if (!map.getSource("arcs-source")) {
-      map.addSource("arcs-source", { type: "geojson", data: geoData.arcsFC });
+      map.addSource("arcs-source", { type: "geojson", data: gd.arcsFC });
     } else {
-      (map.getSource("arcs-source") as maplibregl.GeoJSONSource).setData(geoData.arcsFC);
+      (map.getSource("arcs-source") as maplibregl.GeoJSONSource).setData(gd.arcsFC);
     }
 
     if (!map.getSource("cities-source")) {
       map.addSource("cities-source", {
         type: "geojson",
-        data: geoData.citiesFC,
+        data: gd.citiesFC,
         cluster: true,
         clusterMaxZoom: 6,
         clusterRadius: 38,
@@ -297,11 +402,11 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         },
       });
     } else {
-      (map.getSource("cities-source") as maplibregl.GeoJSONSource).setData(geoData.citiesFC);
+      (map.getSource("cities-source") as maplibregl.GeoJSONSource).setData(gd.citiesFC);
     }
 
-    // 2. Heatmap GPU Layer
-    const heatOpacity = Math.min(0.95, 0.45 + intensity * 0.05);
+    // 1. Heatmap GPU Layer
+    const heatOpacity = Math.min(0.95, 0.45 + inten * 0.05);
     if (!map.getLayer("fest-heat")) {
       map.addLayer({
         id: "fest-heat",
@@ -309,8 +414,8 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         source: "heat-source",
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "weight"], 0, 0.25, 1, 1.35],
-          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 1, intensity * 0.22, 8, intensity * 0.42],
-          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 1, radius * 0.6, 8, radius * 1.45],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 1, inten * 0.22, 8, inten * 0.42],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 1, rad * 0.6, 8, rad * 1.45],
           "heatmap-opacity": heatOpacity,
           "heatmap-color": [
             "interpolate",
@@ -326,10 +431,10 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       });
     } else {
       map.setPaintProperty("fest-heat", "heatmap-intensity", [
-        "interpolate", ["linear"], ["zoom"], 1, intensity * 0.22, 8, intensity * 0.42,
+        "interpolate", ["linear"], ["zoom"], 1, inten * 0.22, 8, inten * 0.42,
       ]);
       map.setPaintProperty("fest-heat", "heatmap-radius", [
-        "interpolate", ["linear"], ["zoom"], 1, radius * 0.6, 8, radius * 1.45,
+        "interpolate", ["linear"], ["zoom"], 1, rad * 0.6, 8, rad * 1.45,
       ]);
       map.setPaintProperty("fest-heat", "heatmap-opacity", heatOpacity);
       map.setPaintProperty("fest-heat", "heatmap-color", [
@@ -342,7 +447,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       ]);
     }
 
-    // 3. Trip Arcs Layer
+    // 2. Trip Arcs Layer
     if (!map.getLayer("fest-arcs")) {
       map.addLayer({
         id: "fest-arcs",
@@ -351,22 +456,24 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         layout: {
           "line-cap": "round",
           "line-join": "round",
-          visibility: showArcs ? "visible" : "none",
+          visibility: sArcs ? "visible" : "none",
         },
         paint: {
-          "line-color": palette.arcColor,
+          "line-color": pal.arcColor,
           "line-width": ["interpolate", ["linear"], ["get", "weight"], 0, 1.2, 1, 2.6],
-          "line-opacity": 0.55,
+          "line-opacity": 0.58,
           "line-dasharray": [2.2, 2.2],
         },
       });
     } else {
-      map.setLayoutProperty("fest-arcs", "visibility", showArcs ? "visible" : "none");
-      map.setPaintProperty("fest-arcs", "line-color", palette.arcColor);
+      map.setLayoutProperty("fest-arcs", "visibility", sArcs ? "visible" : "none");
+      map.setPaintProperty("fest-arcs", "line-color", pal.arcColor);
     }
 
-    // 4. Clustered Cities Layer
-    const visPoints = showPoints ? "visible" : "none";
+    // 3. Clustered Cities Layer
+    const midStop = Math.max(10, Math.round(mx * 0.5));
+    const topStop = Math.max(midStop + 5, mx);
+
     if (!map.getLayer("fest-clusters")) {
       map.addLayer({
         id: "fest-clusters",
@@ -376,33 +483,29 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         layout: { visibility: visPoints },
         paint: {
           "circle-color": [
-            "interpolate",
-            ["linear"],
-            ["get", "sumConcerts"],
+            "interpolate", ["linear"], ["get", "sumConcerts"],
             2, c2,
-            Math.max(10, maxCount * 0.5), c3,
-            Math.max(25, maxCount), c4,
+            midStop, c3,
+            topStop, c4,
           ],
           "circle-radius": [
-            "interpolate",
-            ["linear"],
-            ["get", "sumConcerts"],
+            "interpolate", ["linear"], ["get", "sumConcerts"],
             2, 15,
             20, 21,
-            Math.max(40, maxCount), 28,
+            Math.max(40, mx), 28,
           ],
           "circle-stroke-width": 2.5,
-          "circle-stroke-color": palette.circleStroke,
+          "circle-stroke-color": pal.circleStroke,
         },
       });
     } else {
       map.setLayoutProperty("fest-clusters", "visibility", visPoints);
-      map.setPaintProperty("fest-clusters", "circle-stroke-color", palette.circleStroke);
+      map.setPaintProperty("fest-clusters", "circle-stroke-color", pal.circleStroke);
       map.setPaintProperty("fest-clusters", "circle-color", [
         "interpolate", ["linear"], ["get", "sumConcerts"],
         2, c2,
-        Math.max(10, maxCount * 0.5), c3,
-        Math.max(25, maxCount), c4,
+        midStop, c3,
+        topStop, c4,
       ]);
     }
 
@@ -414,20 +517,19 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         filter: ["has", "point_count"],
         layout: {
           visibility: visPoints,
-          "text-field": ["to-string", ["get", "sumConcerts"]],
-          "text-size": 12,
-          "text-allow-overlap": true,
-        },
-        paint: {
-          "text-color": palette.textColor,
+          "icon-image": ["concat", lblPrefix, ["to-string", ["get", "sumConcerts"]]],
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
         },
       });
     } else {
       map.setLayoutProperty("fest-cluster-count", "visibility", visPoints);
-      map.setPaintProperty("fest-cluster-count", "text-color", palette.textColor);
+      map.setLayoutProperty("fest-cluster-count", "icon-image", [
+        "concat", lblPrefix, ["to-string", ["get", "sumConcerts"]],
+      ]);
     }
 
-    // 5. Individual City Points Layer
+    // 4. Individual City Points Layer
     if (!map.getLayer("fest-points")) {
       map.addLayer({
         id: "fest-points",
@@ -437,30 +539,26 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         layout: { visibility: visPoints },
         paint: {
           "circle-color": [
-            "interpolate",
-            ["linear"],
-            ["get", "weight"],
+            "interpolate", ["linear"], ["get", "weight"],
             0, c1,
             0.35, c2,
             0.7, c3,
             1, c4,
           ],
           "circle-radius": [
-            "interpolate",
-            ["linear"],
-            ["get", "weight"],
-            0, 7,
-            0.3, 13,
-            0.7, 19,
-            1, 25,
+            "interpolate", ["linear"], ["get", "weight"],
+            0, 8,
+            0.3, 14,
+            0.7, 20,
+            1, 26,
           ],
           "circle-stroke-width": 2.2,
-          "circle-stroke-color": palette.circleStroke,
+          "circle-stroke-color": pal.circleStroke,
         },
       });
     } else {
       map.setLayoutProperty("fest-points", "visibility", visPoints);
-      map.setPaintProperty("fest-points", "circle-stroke-color", palette.circleStroke);
+      map.setPaintProperty("fest-points", "circle-stroke-color", pal.circleStroke);
       map.setPaintProperty("fest-points", "circle-color", [
         "interpolate", ["linear"], ["get", "weight"],
         0, c1,
@@ -478,17 +576,16 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         filter: ["all", ["!", ["has", "point_count"]], [">=", ["get", "count"], 2]],
         layout: {
           visibility: visPoints,
-          "text-field": ["to-string", ["get", "count"]],
-          "text-size": 11,
-          "text-allow-overlap": true,
-        },
-        paint: {
-          "text-color": palette.textColor,
+          "icon-image": ["concat", lblPrefix, ["to-string", ["get", "count"]]],
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
         },
       });
     } else {
       map.setLayoutProperty("fest-point-count", "visibility", visPoints);
-      map.setPaintProperty("fest-point-count", "text-color", palette.textColor);
+      map.setLayoutProperty("fest-point-count", "icon-image", [
+        "concat", lblPrefix, ["to-string", ["get", "count"]],
+      ]);
     }
   };
 
@@ -498,23 +595,40 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     const cam = SCOPE_CAMERA.pl;
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: buildBasemapStyle(basemap, palette.isDark),
+      style: buildBasemapStyle(basemap, palette),
       center: cam.center,
       zoom: cam.zoom,
       pitch: pitch3D ? cam.pitch : 0,
       attributionControl: false,
       ...({
         preserveDrawingBuffer: true,
-        canvasContextAttributes: { preserveDrawingBuffer: true },
+        canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
       } as any),
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
 
-    map.on("style.load", () => {
+    map.on("styleimagemissing", (e) => {
+      const id = e.id || "";
+      if (!id.startsWith("lbl-")) return;
+      const parts = id.split("-");
+      const color = parts[1] === "d" ? "#09090b" : "#ffffff";
+      const label = parts.slice(2).join("-");
+      const imgData = createLabelImageData(label, color);
+      if (imgData && !map.hasImage(id)) {
+        map.addImage(id, imgData, { pixelRatio: 2 });
+      }
+    });
+
+    const handleReady = () => {
       styleReadyRef.current = true;
       paintLayers(map);
-    });
+      map.resize();
+    };
+
+    map.on("style.load", handleReady);
+    map.on("load", handleReady);
+    map.on("error", () => {});
 
     map.on("click", "fest-clusters", async (e) => {
       const feature = e.features?.[0];
@@ -558,34 +672,41 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     map.on("mouseleave", "fest-clusters", () => { map.getCanvas().style.cursor = ""; });
 
     mapRef.current = map;
+
+    const rafId = requestAnimationFrame(() => map.resize());
+    const tId = window.setTimeout(() => map.resize(), 260);
+    const onWinResize = () => map.resize();
+    window.addEventListener("resize", onWinResize);
+
     return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(tId);
+      window.removeEventListener("resize", onWinResize);
       styleReadyRef.current = false;
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
-  // Switch basemap or dark/light style when theme or basemap changes
-  const lastStyleSig = useRef<string>(`${basemap}:${palette.isDark}`);
+  // Switch basemap or theme style cleanly
+  const lastStyleSig = useRef<string>(`${basemap}:${palette.isDark}:${palette.bgTint}`);
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const sig = `${basemap}:${palette.isDark}`;
+    const sig = `${basemap}:${palette.isDark}:${palette.bgTint}`;
     if (sig !== lastStyleSig.current) {
       lastStyleSig.current = sig;
       styleReadyRef.current = false;
-      map.setStyle(buildBasemapStyle(basemap, palette.isDark));
-    } else if (styleReadyRef.current) {
+      map.setStyle(buildBasemapStyle(basemap, palette));
+    } else if (styleReadyRef.current || map.isStyleLoaded()) {
       paintLayers(map);
     }
   }, [basemap, palette, geoData, radius, intensity, showPoints, showArcs]);
 
-  // Apply pitch toggle
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const targetPitch = pitch3D ? SCOPE_CAMERA[scope].pitch : 0;
-    map.easeTo({ pitch: targetPitch, duration: 350 });
+    map.easeTo({ pitch: pitch3D ? SCOPE_CAMERA[scope].pitch : 0, duration: 350 });
   }, [pitch3D]);
 
   const jumpToScope = (nextScope: ScopePreset) => {
@@ -626,7 +747,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
 
       ctx.drawImage(glCanvas, 0, 0, w, h);
 
-      // Editorial bottom legend badge
       const pad = Math.round(22 * scale);
       const boxH = Math.round(52 * scale);
       const boxW = Math.min(w - pad * 2, Math.round(440 * scale));
@@ -672,9 +792,12 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
   };
 
   return (
-    <div className="relative h-[calc(100dvh-195px)] min-h-[470px] w-full overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] sm:h-[calc(100dvh-165px)] sm:min-h-[580px]">
-      {/* WebGL Map Canvas */}
-      <div ref={containerRef} className="h-full w-full" />
+    <div
+      className="relative w-full overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]"
+      style={{ height: "calc(100dvh - 190px)", minHeight: "480px" }}
+    >
+      {/* WebGL Map Canvas — absolute inset-0 gwarantuje 100% wysokości na iOS i Desktopie */}
+      <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
       {/* Pływający górny pasek: Polska / Europa / Świat + Ikony Ustawień i Eksportu */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-center justify-between gap-2 pl-10">
@@ -724,7 +847,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         </div>
       </div>
 
-      {/* Pływający dolny pasek Top Miasta (scrollowany w poziomie pod kciuk) */}
+      {/* Pływający dolny pasek Top Miasta */}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-col gap-2">
         <div className="pointer-events-auto flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
           {cityPoints.slice(0, 12).map((pt) => (
@@ -758,9 +881,12 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <span className="h-2 w-12 rounded-full" style={{
-              background: `linear-gradient(90deg, ${palette.heatStops.join(", ")})`,
-            }} />
+            <span
+              className="h-2 w-12 rounded-full"
+              style={{
+                background: `linear-gradient(90deg, ${palette.heatStops.join(", ")})`,
+              }}
+            />
             <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
               {cityPoints.length} miast
             </span>
@@ -768,7 +894,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         </div>
       </div>
 
-      {/* Szuflada Vaul: Ustawienia mapy (Promień, Moc, Podkład, Trasy, 3D) */}
+      {/* Szuflada Vaul: Ustawienia mapy */}
       <BottomSheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
