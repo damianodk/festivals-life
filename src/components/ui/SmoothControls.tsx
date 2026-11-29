@@ -126,14 +126,14 @@ export const KindToggle: React.FC<KindToggleProps> = ({
         <IconMusic size={11} />
         Solowy
       </button>
-      <button
+ 	<button
         type="button"
         disabled={disabled}
         onClick={() => onChange("festival")}
         title="Występ w ramach festiwalu"
         className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition-colors ${
           value === "festival"
-            ? "bg-[#38bdf8] text-slate-950"
+            ? "bg-[var(--chart-2)] text-[var(--chart-2-ink)]"
             : "text-[var(--text-muted)] hover:text-[var(--text)]"
         }`}
       >

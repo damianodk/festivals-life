@@ -90,3 +90,79 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+/* Paleta wykresów i przełączników spójna z każdym motywem */
+:root {
+  --chart-1: var(--accent, #ff4d6d);
+  --chart-2: #a855f7;
+  --chart-2-ink: #ffffff;
+  --chart-3: #f97316;
+  --chart-4: #f59e0b;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --tooltip-bg: #141418;
+  --tooltip-border: rgba(255, 255, 255, 0.14);
+  --tooltip-text: #f5f5f7;
+}
+
+/* BitterSweet Cream */
+[data-theme="cream"],
+[data-theme="bittersweet"] {
+  --chart-1: var(--accent, #e11d48);
+  --chart-2: #ea580c;
+  --chart-2-ink: #ffffff;
+  --chart-3: #9333ea;
+  --chart-4: #d97706;
+  --chart-grid: rgba(24, 16, 20, 0.08);
+  --tooltip-bg: #fff8f4;
+  --tooltip-border: rgba(24, 16, 20, 0.14);
+  --tooltip-text: #1c1216;
+}
+
+/* Volcano Lava Black (czysta monochromia: czerń lawy + grafit + popiół) */
+[data-theme="volcano"],
+[data-theme="lava"],
+[data-theme="light"] {
+  --chart-1: #111114;
+  --chart-2: #52525b;
+  --chart-2-ink: #ffffff;
+  --chart-3: #27272a;
+  --chart-4: #71717a;
+  --chart-grid: rgba(17, 17, 20, 0.09);
+  --tooltip-bg: #ffffff;
+  --tooltip-border: rgba(17, 17, 20, 0.14);
+  --tooltip-text: #111114;
+}
+
+/* NASA Space Grey (czerń kosmiczna + metaliczne srebro + tytan) */
+[data-theme="nasa"],
+[data-theme="space"] {
+  --chart-1: #e4e4e7;
+  --chart-2: #71717a;
+  --chart-2-ink: #ffffff;
+  --chart-3: #a1a1aa;
+  --chart-4: #52525b;
+  --chart-grid: rgba(228, 228, 231, 0.1);
+  --tooltip-bg: #111216;
+  --tooltip-border: rgba(228, 228, 231, 0.16);
+  --tooltip-text: #f4f4f5;
+}
+
+/* Fix szerokości input[type="date"] na iOS Safari */
+form .grid > div {
+  min-width: 0;
+}
+
+input[type="date"].fl-input {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  text-align: left;
+}
+
+input[type="date"].fl-input::-webkit-date-and-time-value {
+  text-align: left;
+}

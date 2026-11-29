@@ -49,7 +49,7 @@ const MONTH_LABELS = [
   "Lip", "Sie", "Wrz", "Paź", "Lis", "Gru",
 ];
 
-const PIE_COLORS = ["#ff4d6d", "#38bdf8", "#a855f7", "#f59e0b"];
+const PIE_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];
 
 const EXTRA_CITIES: Record<string, [number, number]> = {
   warszawa: [52.2297, 21.0122],
@@ -549,11 +549,11 @@ export const StartView: React.FC<any> = (props) => {
   const isFiltered = Boolean(activeArtist || hasActiveFilters);
 
   const tooltipStyle = {
-    backgroundColor: "#141418",
-    border: "1px solid rgba(255,255,255,0.12)",
+    backgroundColor: "var(--tooltip-bg)",
+    border: "1px solid var(--tooltip-border)",
     borderRadius: "12px",
     fontSize: "12px",
-    color: "#f5f5f7",
+    color: "var(--tooltip-text)",
   };
 
   const filteredConcertsForEditor = useMemo(() => {
@@ -583,7 +583,7 @@ export const StartView: React.FC<any> = (props) => {
         <p className="mx-auto mt-1.5 max-w-md text-xs text-[var(--text-muted)]">
           {allConcerts.length > 0
             ? "Wyczyść aktywne filtry, aby przywrócić pełne statystyki."
-            : "Jeśli Twoje koncerty były przypisane do drugiego konta w Supabase, wyloguj się w zakładce Ja i zaloguj na właściwy adres."}
+            : "Jeśli Twoje koncerty były przypisane do drugiego konta w Supabase, wyloguj się w ustawieniach profilu i zaloguj na właściwy adres."}
         </p>
         {allConcerts.length > 0 && onResetFilters && (
           <button onClick={onResetFilters} className="fl-btn fl-btn-primary mt-4 !text-xs">
@@ -897,10 +897,10 @@ export const StartView: React.FC<any> = (props) => {
                     if (selectedAnswer) {
                       if (isCorrect) {
                         cls =
-                          "rounded-xl border border-emerald-500/60 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-300";
+                          "rounded-xl border border-emerald-500/60 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-500";
                       } else if (isPicked) {
                         cls =
-                          "rounded-xl border border-rose-500/60 bg-rose-500/15 px-3 py-2 text-left text-xs font-semibold text-rose-300";
+                          "rounded-xl border border-rose-500/60 bg-rose-500/15 px-3 py-2 text-left text-xs font-semibold text-rose-500";
                       }
                     }
                     return (
@@ -1013,7 +1013,7 @@ export const StartView: React.FC<any> = (props) => {
         </div>
       </section>
 
-      {/* 8. Pełny zestaw wykresów */}
+      {/* 8. Pełny zestaw wykresów — 100% dopasowane do aktywnego motywu */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-lg font-bold">Analityka koncertowa</h2>
@@ -1158,7 +1158,7 @@ export const StartView: React.FC<any> = (props) => {
               <StableChartBox height={220}>
                 {(w) => (
                   <BarChart width={w} height={220} data={stats.genreSeries} layout="vertical">
-                    <CartesianGrid stroke="rgba(255,255,255,0.06)" horizontal={false} />
+                    <CartesianGrid stroke="var(--chart-grid)" horizontal={false} />
                     <XAxis type="number" tick={{ fontSize: 11, fill: "currentColor" }} />
                     <YAxis
                       dataKey="gatunek"
@@ -1170,7 +1170,7 @@ export const StartView: React.FC<any> = (props) => {
                     <Bar
                       dataKey="liczba"
                       name="Koncerty"
-                      fill="var(--accent, #ff4d6d)"
+                      fill="var(--chart-1)"
                       radius={[0, 6, 6, 0]}
                       isAnimationActive={false}
                     />
@@ -1191,7 +1191,7 @@ export const StartView: React.FC<any> = (props) => {
               <StableChartBox height={220}>
                 {(w) => (
                   <AreaChart width={w} height={220} data={stats.yearSeries}>
-                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
                     <XAxis dataKey="rok" tick={{ fontSize: 11, fill: "currentColor" }} />
                     <YAxis tick={{ fontSize: 11, fill: "currentColor" }} width={28} />
                     <Tooltip contentStyle={tooltipStyle} />
@@ -1199,8 +1199,8 @@ export const StartView: React.FC<any> = (props) => {
                       type="monotone"
                       dataKey="koncerty"
                       name="Koncerty"
-                      stroke="var(--accent, #ff4d6d)"
-                      fill="var(--accent, #ff4d6d)"
+                      stroke="var(--chart-1)"
+                      fill="var(--chart-1)"
                       fillOpacity={0.22}
                       strokeWidth={2}
                       isAnimationActive={false}
@@ -1219,14 +1219,14 @@ export const StartView: React.FC<any> = (props) => {
             <StableChartBox height={220}>
               {(w) => (
                 <BarChart width={w} height={220} data={stats.monthSeries}>
-                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
                   <XAxis dataKey="miesiac" tick={{ fontSize: 11, fill: "currentColor" }} />
                   <YAxis tick={{ fontSize: 11, fill: "currentColor" }} width={28} />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Bar
                     dataKey="koncerty"
                     name="Koncerty"
-                    fill="var(--accent, #ff4d6d)"
+                    fill="var(--chart-1)"
                     radius={[6, 6, 0, 0]}
                     isAnimationActive={false}
                   />
@@ -1242,7 +1242,7 @@ export const StartView: React.FC<any> = (props) => {
               <StableChartBox height={220}>
                 {(w) => (
                   <BarChart width={w} height={220} data={stats.citySeries} layout="vertical">
-                    <CartesianGrid stroke="rgba(255,255,255,0.06)" horizontal={false} />
+                    <CartesianGrid stroke="var(--chart-grid)" horizontal={false} />
                     <XAxis type="number" tick={{ fontSize: 11, fill: "currentColor" }} />
                     <YAxis
                       dataKey="miasto"
@@ -1254,7 +1254,7 @@ export const StartView: React.FC<any> = (props) => {
                     <Bar
                       dataKey="liczba"
                       name="Koncerty"
-                      fill="#38bdf8"
+                      fill="var(--chart-2)"
                       radius={[0, 6, 6, 0]}
                       isAnimationActive={false}
                     />
@@ -1271,14 +1271,14 @@ export const StartView: React.FC<any> = (props) => {
               <StableChartBox height={220}>
                 {(w) => (
                   <BarChart width={w} height={220} data={stats.ratingSeries}>
-                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
                     <XAxis dataKey="ocena" tick={{ fontSize: 11, fill: "currentColor" }} />
                     <YAxis tick={{ fontSize: 11, fill: "currentColor" }} width={28} />
                     <Tooltip contentStyle={tooltipStyle} />
                     <Bar
                       dataKey="liczba"
                       name="Liczba koncertów"
-                      fill="#f59e0b"
+                      fill="var(--chart-4)"
                       radius={[6, 6, 0, 0]}
                       isAnimationActive={false}
                     />

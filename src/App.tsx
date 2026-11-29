@@ -16,12 +16,14 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSettings,
   IconSparkles,
   IconTicket,
   IconUpload,
   IconUser,
   IconUserPlus,
-  IconX
+  IconUsers,
+  IconX,
 } from "@tabler/icons-react";
 
 import type {
@@ -39,7 +41,7 @@ import type {
   TravelInfo,
   TripExpense,
   UpcomingConcert,
-  UserSettings
+  UserSettings,
 } from "./types";
 
 import { INITIAL_CONCERTS, INITIAL_COORDS, INITIAL_EVENTS_META } from "./data/initialData";
@@ -53,6 +55,7 @@ import { StartView } from "./components/StartView";
 import { MapView } from "./components/MapView";
 import { AddView } from "./components/AddView";
 import { EventsView } from "./components/EventsView";
+import { FriendsView } from "./components/FriendsView";
 import { ProfileView } from "./components/ProfileView";
 import { CommandPalette } from "./components/CommandPalette";
 import { WrappedStudioSheet } from "./components/WrappedStudioSheet";
@@ -76,6 +79,8 @@ const THEME_KEY = "festivals_life_theme_v6";
 
 const EMPTY_FILTERS: FilterState = { search: "", year: "", genre: "", who: "", crew: "" };
 
+type AppTab = MainTab | "friends";
+
 export default function App() {
   const [storageMode, setStorageMode] = useState<"loading" | "auth" | "supabase" | "offline" | "public">("loading");
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -90,7 +95,7 @@ export default function App() {
     return (localStorage.getItem(STREAMING_PROV_KEY) as StreamingProvider) || "spotify";
   });
 
-  const [activeTab, setActiveTab] = useState<MainTab>("start");
+  const [activeTab, setActiveTab] = useState<AppTab>("start");
   const [addSubTab, setAddSubTab] = useState<"concert" | "upcoming" | "database">("concert");
   const [focusedEventKey, setFocusedEventKey] = useState<string | null>(null);
 
@@ -107,7 +112,7 @@ export default function App() {
   });
   const [settings, setSettings] = useState<UserSettings>({
     hometown: "Poznań",
-    hometown_coords: [52.4064, 16.9252]
+    hometown_coords: [52.4064, 16.9252],
   });
   const [cityCoords, setCityCoords] = useState<Record<string, [number, number]>>(() => {
     try { return { ...INITIAL_COORDS, ...JSON.parse(localStorage.getItem(COORDS_KEY) || "{}") }; } catch { return { ...INITIAL_COORDS }; }
@@ -119,11 +124,10 @@ export default function App() {
     username: "",
     display_name: "",
     bio: "",
-    is_public: false
+    is_public: false,
   });
   const [followingList, setFollowingList] = useState<PublicProfileSummary[]>([]);
 
-  // Filters & interactive sheets
   const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
@@ -144,7 +148,6 @@ export default function App() {
 
   const isPublicView = storageMode === "public";
 
-  // Sync HTML data-theme attribute & meta theme-color
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem(THEME_KEY, theme);
@@ -171,7 +174,6 @@ export default function App() {
     toast.success(`Platforma muzyczna: ${prov.toUpperCase()}`);
   }, []);
 
-  // Hydrate following list via RPC
   const hydrateFollowing = useCallback(async (ids: string[]) => {
     const sb = getSupabase();
     if (!ids.length || !sb) {
@@ -182,7 +184,6 @@ export default function App() {
     setFollowingList((data || []) as PublicProfileSummary[]);
   }, []);
 
-  // Sync artist avatars from Edge Function (bez przebudowywania referencji funkcji przy zmianie cache)
   const syncArtistsFromEdge = useCallback(
     async (concertsSource: Concert[], manual = false) => {
       const sb = getSupabase();
@@ -200,12 +201,9 @@ export default function App() {
 
       const missing = manual
         ? topNames
-        : topNames.filter((n) => {
-            const url = currentCache[n.trim().toLowerCase()]?.image_url || "";
-            return !url || !url.includes("scdn.co");
-          });
+        : topNames.filter((n) => !currentCache[n.trim().toLowerCase()]?.image_url);
       if (!missing.length) return;
-      if (manual) toast.info(`Synchronizuję zdjęcia ze Spotify (${missing.length} artystów)...`);
+      if (manual) toast.info(`Synchronizuję zdjęcia (${missing.length} artystów)...`);
 
       try {
         let toInvoke = missing;
@@ -214,26 +212,20 @@ export default function App() {
           const keys = missing.map((n) => n.trim().toLowerCase());
           const { data: cachedRows } = await sb.from("artists_cache").select("*").in("artist_key", keys);
           (cachedRows || []).forEach((r: any) => {
-            if (r.image_url && r.image_url.includes("scdn.co")) nextCache[r.artist_key] = r;
+            if (r.image_url) nextCache[r.artist_key] = r;
           });
-          toInvoke = missing.filter(
-            (n) => !(nextCache[n.trim().toLowerCase()]?.image_url || "").includes("scdn.co")
-          );
+          toInvoke = missing.filter((n) => !nextCache[n.trim().toLowerCase()]?.image_url);
         }
 
         if (toInvoke.length) {
           const { data: fnData, error: fnErr } = await sb.functions.invoke("fetch-artist-meta", {
-            body: { artists: toInvoke, force: manual }
+            body: { artists: toInvoke, force: manual },
           });
           if (fnErr) throw fnErr;
           if (fnData?.results) {
             Object.entries(fnData.results).forEach(([k, val]: any) => {
               nextCache[k] = val;
             });
-          }
-          if (manual && fnData?.spotify_ok === false) {
-            toast.error("Brak połączenia ze Spotify API — sprawdź sekrety w Supabase.");
-            return;
           }
         }
         setArtistsMetaCache(nextCache);
@@ -246,7 +238,6 @@ export default function App() {
     []
   );
 
-  // Load authenticated user's Supabase data
   const loadUserFromSupabase = useCallback(
     async (user: any, checkOnboard = false) => {
       const sb = getSupabase();
@@ -263,14 +254,14 @@ export default function App() {
         sb.from("bucket_list").select("*").order("created_at", { ascending: false }),
         sb.from("trip_expenses").select("*").order("created_at", { ascending: false }),
         sb.from("artists_cache").select("*"),
-        sb.from("follows").select("following_id").eq("follower_id", user.id)
+        sb.from("follows").select("following_id").eq("follower_id", user.id),
       ]);
 
       let loadedUsername = "";
       if (profR.data) {
         setSettings({
           hometown: profR.data.hometown || "Poznań",
-          hometown_coords: [profR.data.hometown_lat ?? 52.4064, profR.data.hometown_lng ?? 16.9252]
+          hometown_coords: [profR.data.hometown_lat ?? 52.4064, profR.data.hometown_lng ?? 16.9252],
         });
         loadedUsername = profR.data.username || "";
         setPublicProfile({
@@ -278,7 +269,7 @@ export default function App() {
           username: loadedUsername,
           display_name: profR.data.display_name || "",
           bio: profR.data.bio || "",
-          is_public: !!profR.data.is_public
+          is_public: !!profR.data.is_public,
         });
         if (profR.data.theme && THEME_PROFILES[profR.data.theme as ThemeId]) {
           setThemeState(profR.data.theme as ThemeId);
@@ -293,7 +284,7 @@ export default function App() {
 
       const loadedConcerts: Concert[] = (conR.data || []).map((r: any) => ({
         ...r,
-        cena: r.cena != null ? String(r.cena) : ""
+        cena: r.cena != null ? String(r.cena) : "",
       }));
       setAllConcerts(loadedConcerts);
       setUpcomingConcerts(
@@ -308,9 +299,7 @@ export default function App() {
         setArtistsMetaCache((prev) => {
           const next = { ...prev };
           artCacheR.data.forEach((r: any) => {
-            if (r.artist_key && (!r.image_url || r.image_url.includes("scdn.co"))) {
-              next[r.artist_key] = r;
-            }
+            if (r.artist_key && r.image_url) next[r.artist_key] = r;
           });
           try { localStorage.setItem(ARTIST_META_CACHE_KEY, JSON.stringify(next)); } catch (_) {}
           return next;
@@ -328,7 +317,7 @@ export default function App() {
           poster_path: row.poster_path || "",
           poster,
           photos,
-          lineup: Array.isArray(row.lineup) ? row.lineup : []
+          lineup: Array.isArray(row.lineup) ? row.lineup : [],
         };
       }
       setEventsMeta(nextMeta);
@@ -341,7 +330,6 @@ export default function App() {
     [hydrateFollowing, syncArtistsFromEdge]
   );
 
-  // Load Public Profile (?u=slug)
   const loadPublicProfileBySlug = useCallback(async (slug: string): Promise<boolean> => {
     const sb = getSupabase();
     if (!sb) return false;
@@ -358,11 +346,11 @@ export default function App() {
         username: prof.username || slug,
         display_name: prof.display_name || "",
         bio: prof.bio || "",
-        is_public: true
+        is_public: true,
       });
       setSettings({
         hometown: prof.hometown || "Poznań",
-        hometown_coords: [prof.hometown_lat ?? 52.4064, prof.hometown_lng ?? 16.9252]
+        hometown_coords: [prof.hometown_lat ?? 52.4064, prof.hometown_lng ?? 16.9252],
       });
       if (prof.theme && THEME_PROFILES[prof.theme as ThemeId]) {
         setThemeState(prof.theme as ThemeId);
@@ -375,7 +363,7 @@ export default function App() {
       if (data.artists?.length) {
         const next: Record<string, ArtistMeta> = {};
         data.artists.forEach((r: any) => {
-          if (r.artist_key && (!r.image_url || r.image_url.includes("scdn.co"))) next[r.artist_key] = r;
+          if (r.artist_key && r.image_url) next[r.artist_key] = r;
         });
         setArtistsMetaCache(next);
       }
@@ -403,7 +391,6 @@ export default function App() {
     }
   }, []);
 
-  // Enter Offline Demo Mode
   const enterOfflineDemo = useCallback(() => {
     setStorageMode("offline");
     const savedCon = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || [...INITIAL_CONCERTS];
@@ -416,7 +403,6 @@ export default function App() {
     if (savedSet) setSettings(savedSet);
   }, []);
 
-  // Bootstrap strictly once on mount (prevents continuous re-fetching loop)
   useEffect(() => {
     if (bootedRef.current) return;
     bootedRef.current = true;
@@ -442,7 +428,6 @@ export default function App() {
     boot();
   }, [enterOfflineDemo, loadPublicProfileBySlug, loadUserFromSupabase]);
 
-  // Filtering
   const filteredConcerts = useMemo(() => {
     const q = filters.search.trim().toLowerCase();
     return allConcerts.filter((c) => {
@@ -472,10 +457,9 @@ export default function App() {
     years: [...new Set(allConcerts.map((c) => c.rok).filter(Boolean) as number[])].sort((a, b) => b - a),
     genres: [...new Set(allConcerts.map((c) => c.gatunek).filter(Boolean))].sort(),
     whos: [...new Set(allConcerts.map((c) => c.kto).filter(Boolean))].sort(),
-    crews: [...new Set(allConcerts.map((c) => c.z_kim).filter(Boolean))].sort()
+    crews: [...new Set(allConcerts.map((c) => c.z_kim).filter(Boolean))].sort(),
   }), [allConcerts]);
 
-  // Audio preview toggle
   const togglePreview = (artistName: string, url: string) => {
     const player = audioRef.current;
     if (!player || !url) return;
@@ -491,7 +475,6 @@ export default function App() {
     toast.info(`Odsłuch 30s: ${artistName}`);
   };
 
-  // Helper: ensure city coordinates exist
   const ensureCityCoords = async (city: string, country = ""): Promise<[number, number] | null> => {
     const ex = getCityCoords(city, cityCoords);
     if (ex) return ex;
@@ -507,7 +490,6 @@ export default function App() {
     return coords;
   };
 
-  // CRUD Concerts
   const saveConcert = async (rec: Omit<Concert, "id">, id?: number) => {
     if (rec.miasto) await ensureCityCoords(rec.miasto, rec.kraj);
     const sb = getSupabase();
@@ -545,7 +527,6 @@ export default function App() {
     toast.success("Usunięto koncert.");
   };
 
-  // CRUD Upcoming
   const saveUpcoming = async (
     item: Omit<UpcomingConcert, "id">,
     ticketFile: File | null,
@@ -587,7 +568,7 @@ export default function App() {
       rok: u.rok, event: u.event, artysta: u.artysta, data: u.data, dzien: u.dzien,
       godzina: u.godzina, scena: "", miejsce: u.miejsce, miasto: u.miasto, district: "",
       kraj: u.kraj, gatunek: u.gatunek, podgatunek: "", kto: "Razem", z_kim: u.z_kim,
-      ocena: 0, cena: u.cena !== "" && u.cena != null ? Number(u.cena) : null, uwagi: u.uwagi
+      ocena: 0, cena: u.cena !== "" && u.cena != null ? Number(u.cena) : null, uwagi: u.uwagi,
     });
     const sb = getSupabase();
     if (storageMode === "supabase" && sb) await sb.from("upcoming_concerts").delete().eq("id", id);
@@ -606,7 +587,6 @@ export default function App() {
     toast.success("Usunięto plan wyjazdu.");
   };
 
-  // Event media & lineups
   const persistEventMeta = async (key: string, meta: EventMeta) => {
     const next = { ...eventsMeta, [key]: meta };
     setEventsMeta(next);
@@ -620,10 +600,10 @@ export default function App() {
           photos: (meta.photos || []).map((p) => ({
             path: p.path || "",
             url: p.path ? "" : p.url,
-            added_at: p.added_at
+            added_at: p.added_at,
           })),
           lineup: meta.lineup || [],
-          updated_at: new Date().toISOString()
+          updated_at: new Date().toISOString(),
         },
         { onConflict: "user_id,event_key" }
       );
@@ -661,7 +641,6 @@ export default function App() {
     toast.success("Zapisano zdjęcia!");
   };
 
-  // Splitwise
   const addExpense = async (row: { event_key: string; title: string; amount_pln: number; paid_by: string }) => {
     const sb = getSupabase();
     if (storageMode === "supabase" && sb && currentUser) {
@@ -683,7 +662,6 @@ export default function App() {
     if (storageMode === "offline") localStorage.setItem(EXPENSES_KEY, JSON.stringify(next));
   };
 
-  // Social & Match 1v1
   const openConcertMatchByUsername = async (username: string) => {
     const sb = getSupabase();
     if (!sb) return;
@@ -697,7 +675,7 @@ export default function App() {
       nameA: publicProfile.display_name || "Ty",
       listA: allConcerts,
       nameB: data.profile.display_name || `@${data.profile.username}`,
-      listB: data.concerts || []
+      listB: data.concerts || [],
     });
   };
 
@@ -712,7 +690,7 @@ export default function App() {
       nameA: "Ty",
       listA: (myConcerts || []) as Partial<Concert>[],
       nameB: publicProfile.display_name || `@${publicProfile.username}`,
-      listB: allConcerts
+      listB: allConcerts,
     });
   };
 
@@ -730,7 +708,32 @@ export default function App() {
     }
   };
 
-  // Export & Import
+  const searchPublicProfiles = async (q: string): Promise<PublicProfileSummary[]> => {
+    const sb = getSupabase();
+    if (!sb) return [];
+    const { data } = await sb.rpc("search_public_profiles", { p_query: q });
+    return ((data || []) as PublicProfileSummary[]).filter(
+      (r) => !currentUser || r.id !== currentUser.id
+    );
+  };
+
+  const followUser = async (targetId: string) => {
+    const sb = getSupabase();
+    if (!sb || !currentUser) return;
+    await sb.from("follows").insert({ follower_id: currentUser.id, following_id: targetId });
+    const { data: folR } = await sb.from("follows").select("following_id").eq("follower_id", currentUser.id);
+    await hydrateFollowing((folR || []).map((x: any) => x.following_id));
+    toast.success("Dodano do obserwowanych!");
+  };
+
+  const unfollowUser = async (targetId: string) => {
+    const sb = getSupabase();
+    if (!sb || !currentUser) return;
+    await sb.from("follows").delete().eq("follower_id", currentUser.id).eq("following_id", targetId);
+    setFollowingList((prev) => prev.filter((x) => x.id !== targetId));
+    toast.info("Usunięto z obserwowanych.");
+  };
+
   const exportXLSX = () => {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(allConcerts), "Koncerty");
@@ -757,7 +760,7 @@ export default function App() {
           ...r,
           user_id: currentUser.id,
           data: r.data || null,
-          cena: r.cena !== "" && r.cena != null ? Number(r.cena) : null
+          cena: r.cena !== "" && r.cena != null ? Number(r.cena) : null,
         }));
         const { data } = await sb.from("concerts").insert(rows).select();
         setAllConcerts((prev) => [...prev, ...((data || []) as Concert[])]);
@@ -790,12 +793,13 @@ export default function App() {
     setStorageMode("auth");
   };
 
-  const navItems: { id: MainTab; label: string; icon: React.ReactNode; privateOnly?: boolean }[] = [
+  // 5 głównych zakładek — 5. to teraz "Znajomi" (Social)
+  const navItems: { id: AppTab; label: string; icon: React.ReactNode; privateOnly?: boolean }[] = [
     { id: "start", label: "Start", icon: <IconHome size={18} stroke={1.75} /> },
     { id: "map", label: "Mapa", icon: <IconMap size={18} stroke={1.75} /> },
     { id: "add", label: "Dodaj", icon: <IconPlus size={18} stroke={1.9} />, privateOnly: true },
     { id: "events", label: "Eventy", icon: <IconTicket size={18} stroke={1.75} /> },
-    { id: "me", label: "Ja", icon: <IconUser size={18} stroke={1.75} />, privateOnly: true }
+    { id: "friends", label: "Znajomi", icon: <IconUsers size={18} stroke={1.75} />, privateOnly: true },
   ];
 
   const visibleNavItems = isPublicView ? navItems.filter((n) => !n.privateOnly) : navItems;
@@ -807,11 +811,20 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const switchTab = (tab: MainTab) => {
+  const switchTab = (tab: AppTab) => {
     hapticTap(true);
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  const profileInitials = (
+    publicProfile.display_name ||
+    publicProfile.username ||
+    currentUser?.email ||
+    "FL"
+  )
+    .slice(0, 2)
+    .toUpperCase();
 
   if (storageMode === "loading") {
     return (
@@ -851,7 +864,7 @@ export default function App() {
       />
 
       <div className="mx-auto max-w-[1320px] px-3.5 pt-3.5 sm:px-6 sm:pt-5">
-        {/* MINIMALIST EDITORIAL TOPBAR */}
+        {/* TOPBAR */}
         <header className="mb-4 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -874,6 +887,8 @@ export default function App() {
                 <span className="truncate">
                   {isPublicView
                     ? `@${publicProfile.username}`
+                    : publicProfile.username
+                    ? `@${publicProfile.username}`
                     : storageMode === "supabase"
                     ? currentUser?.email
                     : "Tryb lokalny"}
@@ -882,7 +897,7 @@ export default function App() {
             </div>
           </button>
 
-          {/* Desktop Center Nav Pill with Motion layoutId */}
+          {/* Desktop Center Nav Pill */}
           <nav className="hidden items-center gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1 md:flex">
             {visibleNavItems.map((item) => {
               const active = activeTab === item.id;
@@ -911,8 +926,8 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Action Cluster: Spotlight ⌘K + Radix Dropdown Menu */}
-          <div className="flex items-center gap-2">
+          {/* Right Action Cluster: Spotlight + Awatar (Mój profil) + Menu */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setCmdkOpen(true)}
@@ -924,6 +939,22 @@ export default function App() {
                 <IconCommand size={12} />K
               </span>
             </button>
+
+            {!isPublicView && (
+              <button
+                type="button"
+                onClick={() => switchTab("me")}
+                className={`grid h-9 w-9 place-items-center rounded-xl border font-display text-xs font-extrabold transition-colors ${
+                  activeTab === "me"
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+                }`}
+                title="Mój profil i ustawienia"
+                aria-label="Mój profil i ustawienia"
+              >
+                {profileInitials || <IconUser size={16} />}
+              </button>
+            )}
 
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
@@ -947,9 +978,18 @@ export default function App() {
                     </DropdownMenu.Item>
                   )}
 
+                  {!isPublicView && (
+                    <DropdownMenu.Item
+                      onSelect={() => switchTab("me")}
+                      className="mt-1 flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
+                    >
+                      <IconSettings size={15} stroke={1.75} /> Mój profil i ustawienia
+                    </DropdownMenu.Item>
+                  )}
+
                   <DropdownMenu.Item
                     onSelect={() => setWrappedOpen(true)}
-                    className="mt-1 flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
+                    className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
                   >
                     <IconSparkles size={15} stroke={1.75} /> Wrapped Studio 9:16
                   </DropdownMenu.Item>
@@ -966,7 +1006,7 @@ export default function App() {
                       onSelect={() => syncArtistsFromEdge(allConcerts, true)}
                       className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
                     >
-                      <IconRefresh size={15} stroke={1.75} /> Synchronizuj zdjęcia Spotify
+                      <IconRefresh size={15} stroke={1.75} /> Synchronizuj zdjęcia artystów
                     </DropdownMenu.Item>
                   )}
 
@@ -1061,9 +1101,9 @@ export default function App() {
           </div>
         )}
 
-        {/* COMPACT SEARCH & FILTER BAR (hidden on Ja tab) */}
-        {activeTab !== "me" && (
-          <div className="mb-5 space-y-2">
+        {/* COMPACT SEARCH & FILTER BAR (hidden on Ja, Znajomi and Map on mobile if no filter) */}
+        {activeTab !== "me" && activeTab !== "friends" && (
+          <div className="mb-4 space-y-2">
             <div className="flex gap-2">
               <div className="relative flex flex-1 items-center">
                 <IconSearch size={16} stroke={1.75} className="pointer-events-none absolute left-3.5 text-[var(--text-muted)]" />
@@ -1119,7 +1159,7 @@ export default function App() {
           </div>
         )}
 
-        {/* MAIN VIEW WITH MOTION TRANSITION */}
+        {/* MAIN VIEW */}
         <AnimatePresence mode="wait">
           <motion.main
             key={activeTab}
@@ -1225,7 +1265,7 @@ export default function App() {
                     miejsce: sample?.miejsce || "",
                     miasto: sample?.miasto || "",
                     kraj: sample?.kraj || "Polska",
-                    z_kim: sample?.z_kim || ""
+                    z_kim: sample?.z_kim || "",
                   });
                   setAddSubTab("concert");
                   switchTab("add");
@@ -1272,6 +1312,22 @@ export default function App() {
               />
             )}
 
+            {activeTab === "friends" && !isPublicView && (
+              <FriendsView
+                isCloud={storageMode === "supabase"}
+                currentUserId={currentUser?.id || ""}
+                currentUsername={publicProfile.username}
+                currentDisplayName={publicProfile.display_name}
+                allConcerts={allConcerts}
+                followingList={followingList}
+                onSearchProfiles={searchPublicProfiles}
+                onFollow={followUser}
+                onUnfollow={unfollowUser}
+                onOpenConcertMatch={openConcertMatchByUsername}
+                onOpenSettings={() => switchTab("me")}
+              />
+            )}
+
             {activeTab === "me" && !isPublicView && (
               <ProfileView
                 userEmail={currentUser?.email || ""}
@@ -1299,7 +1355,7 @@ export default function App() {
                       hometown: trimmed,
                       hometown_lat: coords[0],
                       hometown_lng: coords[1],
-                      updated_at: new Date().toISOString()
+                      updated_at: new Date().toISOString(),
                     });
                   } else {
                     localStorage.setItem(SETTINGS_KEY, JSON.stringify(nextSet));
@@ -1325,7 +1381,7 @@ export default function App() {
                       display_name: p.display_name,
                       bio: p.bio,
                       is_public: p.is_public,
-                      updated_at: new Date().toISOString()
+                      updated_at: new Date().toISOString(),
                     });
                     if (error) {
                       toast.error(error.message.includes("unique") ? "Ten nick jest już zajęty!" : error.message);
@@ -1334,29 +1390,9 @@ export default function App() {
                     toast.success(p.is_public ? "Profil publiczny aktywny!" : "Zapisano (profil prywatny).");
                   }
                 }}
-                onSearchProfiles={async (q) => {
-                  const sb = getSupabase();
-                  if (!sb) return [];
-                  const { data } = await sb.rpc("search_public_profiles", { p_query: q });
-                  return ((data || []) as PublicProfileSummary[]).filter(
-                    (r) => !currentUser || r.id !== currentUser.id
-                  );
-                }}
-                onFollow={async (targetId) => {
-                  const sb = getSupabase();
-                  if (!sb || !currentUser) return;
-                  await sb.from("follows").insert({ follower_id: currentUser.id, following_id: targetId });
-                  const { data: folR } = await sb.from("follows").select("following_id").eq("follower_id", currentUser.id);
-                  await hydrateFollowing((folR || []).map((x: any) => x.following_id));
-                  toast.success("Dodano do obserwowanych!");
-                }}
-                onUnfollow={async (targetId) => {
-                  const sb = getSupabase();
-                  if (!sb || !currentUser) return;
-                  await sb.from("follows").delete().eq("follower_id", currentUser.id).eq("following_id", targetId);
-                  setFollowingList((prev) => prev.filter((x) => x.id !== targetId));
-                  toast.info("Usunięto z obserwowanych.");
-                }}
+                onSearchProfiles={searchPublicProfiles}
+                onFollow={followUser}
+                onUnfollow={unfollowUser}
                 onOpenConcertMatch={openConcertMatchByUsername}
                 onAddBucket={async (artist, notes) => {
                   const sb = getSupabase();
@@ -1425,7 +1461,7 @@ export default function App() {
       >
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Rok</label>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Rok</label>
             <select
               className="fl-input w-full"
               value={filters.year}
@@ -1439,7 +1475,7 @@ export default function App() {
           </div>
 
           <div>
-            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Gatunek</label>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Gatunek</label>
             <select
               className="fl-input w-full"
               value={filters.genre}
@@ -1455,7 +1491,7 @@ export default function App() {
           {!isPublicView && (
             <>
               <div>
-                <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Kto</label>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Kto</label>
                 <select
                   className="fl-input w-full"
                   value={filters.who}
@@ -1469,7 +1505,7 @@ export default function App() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Z kim (Ekipa)</label>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Z kim (Ekipa)</label>
                 <select
                   className="fl-input w-full"
                   value={filters.crew}
@@ -1495,7 +1531,6 @@ export default function App() {
         </div>
       </BottomSheet>
 
-      {/* CMDK SPOTLIGHT PALETTE */}
       <CommandPalette
         open={cmdkOpen}
         onOpenChange={setCmdkOpen}
@@ -1508,7 +1543,6 @@ export default function App() {
         onSetTheme={applyTheme}
       />
 
-      {/* KONVA INTERACTIVE WRAPPED STUDIO (VAUL BOTTOM SHEET) */}
       <WrappedStudioSheet
         open={wrappedOpen}
         onOpenChange={setWrappedOpen}
@@ -1518,7 +1552,6 @@ export default function App() {
         theme={theme}
       />
 
-      {/* SPLITWISE BOTTOM SHEET */}
       <SplitwiseSheet
         eventKey={splitwiseKey}
         onClose={() => setSplitwiseKey(null)}
@@ -1528,10 +1561,8 @@ export default function App() {
         onDeleteExpense={deleteExpense}
       />
 
-      {/* CONCERT MATCH 1v1 BOTTOM SHEET */}
       <ConcertMatchSheet data={matchData} onClose={() => setMatchData(null)} />
 
-      {/* ONBOARDING WIZARD BOTTOM SHEET */}
       <OnboardingSheet
         open={onboardingOpen}
         onOpenChange={setOnboardingOpen}
@@ -1556,7 +1587,7 @@ export default function App() {
               hometown_lng: coords[1],
               theme,
               is_public: ob.is_public,
-              updated_at: new Date().toISOString()
+              updated_at: new Date().toISOString(),
             });
             if (error?.message.includes("unique")) {
               toast.error("Ten nick jest już zajęty — wybierz inny.");
