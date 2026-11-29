@@ -274,7 +274,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         <SegmentedControl
           layoutGroup="events-subtabs"
           value={subTab}
-          onChange={setSubTab}
+          onChange={(val) => setSubTab(val as "cards" | "concerts" | "crew" | "clash")}
           options={tabOptions}
         />
 
