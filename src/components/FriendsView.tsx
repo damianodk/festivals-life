@@ -5,12 +5,16 @@ import {
   IconCalendarEvent,
   IconCrown,
   IconFlame,
+  IconHeart,
   IconMapPin,
+  IconMessageCircle,
   IconMusic,
   IconRefresh,
   IconSearch,
+  IconSend,
   IconSettings,
   IconStarFilled,
+  IconTrash,
   IconTrophy,
   IconUserCheck,
   IconUserMinus,
@@ -36,6 +40,23 @@ interface FriendsViewProps {
   onOpenSettings: () => void;
 }
 
+type ReactionKey = "fire" | "heart" | "music";
+
+interface ReactionSummary {
+  reaction: ReactionKey;
+  count: number;
+  reacted_by_me: boolean;
+}
+
+interface CommentItem {
+  id: number;
+  user_id: string;
+  username: string;
+  display_name: string;
+  body: string;
+  created_at: string;
+}
+
 interface FeedItem {
   entry_type: "concert" | "upcoming";
   item_id: number;
@@ -43,6 +64,7 @@ interface FeedItem {
   username: string;
   display_name: string;
   hometown: string;
+  is_me?: boolean;
   artysta: string;
   event: string;
   rok: number | null;
@@ -51,6 +73,8 @@ interface FeedItem {
   kraj: string;
   gatunek: string;
   ocena: number;
+  reactions?: ReactionSummary[];
+  comments?: CommentItem[];
 }
 
 interface LeaderboardRow {
@@ -77,9 +101,17 @@ interface LoadedFriendProfile {
   concerts: Concert[];
 }
 
+const REACTION_DEFS: { key: ReactionKey; label: string; icon: React.ReactNode }[] = [
+  { key: "fire", label: "Ogień", icon: <IconFlame size={14} stroke={1.85} /> },
+  { key: "heart", label: "Super", icon: <IconHeart size={14} stroke={1.85} /> },
+  { key: "music", label: "Zazdroszczę", icon: <IconMusic size={14} stroke={1.85} /> },
+];
+
 export const FriendsView: React.FC<FriendsViewProps> = ({
   isCloud,
+  currentUserId,
   currentUsername,
+  currentDisplayName,
   followingList,
   onSearchProfiles,
   onFollow,
@@ -89,22 +121,21 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<"feed" | "profiles" | "leaderboard">("feed");
 
-  // Feed state
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
+  const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [submittingCommentKey, setSubmittingCommentKey] = useState<string | null>(null);
 
-  // Search state
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<PublicProfileSummary[]>([]);
   const [searching, setSearching] = useState(false);
 
-  // Leaderboard state
   const currentYear = new Date().getFullYear();
   const [lbYear, setLbYear] = useState<number | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [lbLoading, setLbLoading] = useState(false);
 
-  // In-app friend profile drawer
   const [previewProfile, setPreviewProfile] = useState<LoadedFriendProfile | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
 
@@ -145,6 +176,130 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     if (subTab === "feed") loadFeed();
     if (subTab === "leaderboard") loadLeaderboard(lbYear);
   }, [subTab, lbYear, followingList.length, loadFeed, loadLeaderboard]);
+
+  const handleFollowWrap = async (targetId: string) => {
+    await onFollow(targetId);
+    window.dispatchEvent(new Event("festlife:follows-updated"));
+  };
+
+  const handleUnfollowWrap = async (targetId: string) => {
+    await onUnfollow(targetId);
+    window.dispatchEvent(new Event("festlife:follows-updated"));
+  };
+
+  const handleToggleReaction = async (item: FeedItem, reaction: ReactionKey) => {
+    const sb = getSupabase();
+    if (!sb || !currentUserId) return;
+
+    const existing = (item.reactions || []).find((r) => r.reaction === reaction);
+    const alreadyReacted = !!existing?.reacted_by_me;
+
+    // Optymistyczna aktualizacja UI
+    setFeed((prev) =>
+      prev.map((row) => {
+        if (row.entry_type !== item.entry_type || row.item_id !== item.item_id) return row;
+        const list = [...(row.reactions || [])];
+        const idx = list.findIndex((r) => r.reaction === reaction);
+        if (alreadyReacted) {
+          if (idx >= 0) {
+            const nextCount = list[idx].count - 1;
+            if (nextCount <= 0) list.splice(idx, 1);
+            else list[idx] = { ...list[idx], count: nextCount, reacted_by_me: false };
+          }
+        } else {
+          if (idx >= 0) {
+            list[idx] = { ...list[idx], count: list[idx].count + 1, reacted_by_me: true };
+          } else {
+            list.push({ reaction, count: 1, reacted_by_me: true });
+          }
+        }
+        return { ...row, reactions: list };
+      })
+    );
+
+    if (alreadyReacted) {
+      const { error } = await sb
+        .from("concert_reactions")
+        .delete()
+        .eq("target_type", item.entry_type)
+        .eq("target_id", item.item_id)
+        .eq("user_id", currentUserId)
+        .eq("reaction", reaction);
+      if (error) {
+        toast.error("Nie udało się zaktualizować reakcji.");
+        loadFeed();
+      }
+    } else {
+      const { error } = await sb.from("concert_reactions").insert({
+        target_type: item.entry_type,
+        target_id: item.item_id,
+        user_id: currentUserId,
+        reaction,
+      });
+      if (error) {
+        toast.error("Nie udało się zapisać reakcji.");
+        loadFeed();
+      }
+    }
+  };
+
+  const handleAddComment = async (item: FeedItem, cardKey: string) => {
+    const sb = getSupabase();
+    const text = (commentDrafts[cardKey] || "").trim();
+    if (!sb || !currentUserId || !text) return;
+
+    setSubmittingCommentKey(cardKey);
+    try {
+      const { data, error } = await sb
+        .from("concert_comments")
+        .insert({
+          target_type: item.entry_type,
+          target_id: item.item_id,
+          user_id: currentUserId,
+          body: text,
+        })
+        .select()
+        .single();
+
+      if (error) {
+        toast.error("Nie udało się dodać komentarza: " + error.message);
+        return;
+      }
+
+      const newComment: CommentItem = {
+        id: data.id,
+        user_id: currentUserId,
+        username: currentUsername,
+        display_name: currentDisplayName || (currentUsername ? `@${currentUsername}` : "Ty"),
+        body: text,
+        created_at: data.created_at || new Date().toISOString(),
+      };
+
+      setFeed((prev) =>
+        prev.map((row) =>
+          row.entry_type === item.entry_type && row.item_id === item.item_id
+            ? { ...row, comments: [...(row.comments || []), newComment] }
+            : row
+        )
+      );
+      setCommentDrafts((prev) => ({ ...prev, [cardKey]: "" }));
+    } finally {
+      setSubmittingCommentKey(null);
+    }
+  };
+
+  const handleDeleteComment = async (item: FeedItem, commentId: number) => {
+    const sb = getSupabase();
+    if (!sb) return;
+    setFeed((prev) =>
+      prev.map((row) =>
+        row.entry_type === item.entry_type && row.item_id === item.item_id
+          ? { ...row, comments: (row.comments || []).filter((c) => c.id !== commentId) }
+          : row
+      )
+    );
+    await sb.from("concert_comments").delete().eq("id", commentId);
+  };
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,7 +367,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         <IconUsers size={34} className="mx-auto text-[var(--accent)]" />
         <h2 className="mt-3 font-display text-lg font-bold">Społeczność wymaga konta w chmurze</h2>
         <p className="mx-auto mt-1 max-w-md text-xs text-[var(--text-muted)]">
-          Zaloguj się przez Supabase, aby obserwować znajomych, śledzić ich koncerty na żywo i porównywać statystyki w rankingu.
+          Zaloguj się przez Supabase, aby obserwować znajomych, reagować na ich koncerty i porównywać statystyki w rankingu.
         </p>
       </div>
     );
@@ -220,7 +375,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Nagłówek społeczności + szybki skrót do własnego profilu */}
       <div className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div>
           <h2 className="font-display text-lg font-extrabold tracking-tight">Społeczność & Znajomi</h2>
@@ -231,20 +385,17 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="fl-btn !text-xs"
-            title="Ustawienia mojego profilu, Hometown, Motyw, Bucket List"
-          >
-            <IconSettings size={15} stroke={1.75} />
-            Mój profil
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="fl-btn !text-xs"
+          title="Ustawienia mojego profilu, Hometown, Motyw, Bucket List"
+        >
+          <IconSettings size={15} stroke={1.75} />
+          Mój profil
+        </button>
       </div>
 
-      {/* Podzakładki Social */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl
           layoutGroup="friends-subtabs"
@@ -269,51 +420,72 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         )}
       </div>
 
-      {/* 1. FEED AKTYWNOŚCI */}
+      {/* 1. FEED AKTYWNOŚCI + REAKCJE + KOMENTARZE */}
       {subTab === "feed" && (
         <div className="space-y-3">
+          {followingList.length === 0 && (
+            <div className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3 text-xs">
+              <span className="text-[var(--text-muted)]">
+                Widzisz na razie własne ostatnie koncerty — zaobserwuj znajomych, aby śledzić ich aktywność i reagować na wyjazdy.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSubTab("profiles")}
+                className="fl-btn fl-btn-primary !px-3 !py-1 !text-xs shrink-0"
+              >
+                <IconSearch size={13} /> Znajdź znajomych
+              </button>
+            </div>
+          )}
+
           {feedLoading && feed.length === 0 ? (
             <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--text-muted)]">
-              Ładowanie aktywności znajomych...
+              Ładowanie aktywności...
             </div>
           ) : feed.length === 0 ? (
             <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center">
               <IconFlame size={30} className="mx-auto text-[var(--accent)]" />
-              <h3 className="mt-2 font-display text-base font-bold">Cisza na feedzie</h3>
+              <h3 className="mt-2 font-display text-base font-bold">Brak wpisów na feedzie</h3>
               <p className="mx-auto mt-1 max-w-sm text-xs text-[var(--text-muted)]">
-                Wyszukaj i zaobserwuj znajomych z publicznym profilem, aby widzieć ich ostatnie koncerty i nadchodzące wyjazdy.
+                Dodaj koncert albo zaobserwuj znajomych, aby pojawiła się tutaj Wasza historia.
               </p>
-              <button
-                type="button"
-                onClick={() => setSubTab("profiles")}
-                className="fl-btn fl-btn-primary mt-4 !text-xs"
-              >
-                <IconSearch size={14} /> Znajdź znajomych
-              </button>
             </div>
           ) : (
             feed.map((item) => {
+              const cardKey = `${item.entry_type}-${item.user_id}-${item.item_id}`;
               const isUpcoming = item.entry_type === "upcoming";
+              const comments = item.comments || [];
+              const commentsExpanded = !!openComments[cardKey];
+
               return (
                 <article
-                  key={`${item.entry_type}-${item.user_id}-${item.item_id}`}
+                  key={cardKey}
                   className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <button
                       type="button"
-                      onClick={() => openFriendDrawer(item.username)}
+                      disabled={item.is_me || !item.username}
+                      onClick={() => !item.is_me && item.username && openFriendDrawer(item.username)}
                       className="flex min-w-0 items-center gap-3 text-left"
                     >
                       <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] font-display text-xs font-extrabold">
-                        {(item.display_name || item.username).slice(0, 2).toUpperCase()}
+                        {(item.display_name || item.username || "FL").slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-bold hover:underline">
-                          {item.display_name}
+                        <div className="flex items-center gap-1.5 truncate text-sm font-bold">
+                          <span className={!item.is_me && item.username ? "hover:underline" : ""}>
+                            {item.display_name}
+                          </span>
+                          {item.is_me && (
+                            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                              Ty
+                            </span>
+                          )}
                         </div>
                         <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                          @{item.username} {item.hometown ? `• ${item.hometown}` : ""}
+                          {item.username ? `@${item.username}` : "Twój profil"}
+                          {item.hometown ? ` • ${item.hometown}` : ""}
                         </div>
                       </div>
                     </button>
@@ -362,23 +534,139 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={previewLoading}
-                      onClick={() => openFriendDrawer(item.username)}
-                      className="fl-btn !px-3 !py-1 !text-xs"
-                    >
-                      Profil znajomego
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenConcertMatch(item.username)}
-                      className="fl-btn fl-btn-primary !px-3 !py-1 !text-xs"
-                    >
-                      Concert Match 1v1
-                    </button>
+                  {/* Pasek reakcji (Kudosy) + Komentarze + Concert Match */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {REACTION_DEFS.map((rd) => {
+                        const hit = (item.reactions || []).find((r) => r.reaction === rd.key);
+                        const active = !!hit?.reacted_by_me;
+                        const cnt = hit?.count || 0;
+                        return (
+                          <button
+                            key={rd.key}
+                            type="button"
+                            onClick={() => handleToggleReaction(item, rd.key)}
+                            title={rd.label}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                              active
+                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                                : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                            }`}
+                          >
+                            {rd.icon}
+                            {cnt > 0 && <span className="tabular-nums font-mono text-[11px]">{cnt}</span>}
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenComments((prev) => ({ ...prev, [cardKey]: !prev[cardKey] }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          commentsExpanded
+                            ? "border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)]"
+                            : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        <IconMessageCircle size={14} stroke={1.85} />
+                        <span className="tabular-nums font-mono text-[11px]">{comments.length}</span>
+                      </button>
+                    </div>
+
+                    {!item.is_me && item.username && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={previewLoading}
+                          onClick={() => openFriendDrawer(item.username)}
+                          className="fl-btn !px-2.5 !py-1 !text-[11px]"
+                        >
+                          Profil
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenConcertMatch(item.username)}
+                          className="fl-btn fl-btn-primary !px-2.5 !py-1 !text-[11px]"
+                        >
+                          Match 1v1
+                        </button>
+                      </div>
+                    )}
                   </div>
+
+                  {/* Rozwijana sekcja komentarzy */}
+                  {commentsExpanded && (
+                    <div className="mt-3 space-y-2.5 border-t border-[var(--border)] pt-3">
+                      {comments.length > 0 ? (
+                        <div className="space-y-2">
+                          {comments.map((cm) => (
+                            <div
+                              key={cm.id}
+                              className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold">{cm.display_name}</span>
+                                  {cm.username && (
+                                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                      @{cm.username}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 break-words text-[var(--text)]">{cm.body}</p>
+                              </div>
+                              {cm.user_id === currentUserId && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteComment(item, cm.id)}
+                                  className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:text-red-400"
+                                  title="Usuń komentarz"
+                                >
+                                  <IconTrash size={13} />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Brak komentarzy — napisz pierwszy!
+                        </p>
+                      )}
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleAddComment(item, cardKey);
+                        }}
+                        className="flex gap-2"
+                      >
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={commentDrafts[cardKey] || ""}
+                          onChange={(e) =>
+                            setCommentDrafts((prev) => ({ ...prev, [cardKey]: e.target.value }))
+                          }
+                          placeholder="Dodaj krótki komentarz (np. Też byłem pod sceną!)..."
+                          className="fl-input min-w-0 flex-1 !py-1.5 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={
+                            submittingCommentKey === cardKey ||
+                            !(commentDrafts[cardKey] || "").trim()
+                          }
+                          className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-xs disabled:opacity-40"
+                          aria-label="Wyślij komentarz"
+                        >
+                          <IconSend size={14} />
+                        </button>
+                      </form>
+                    </div>
+                  )}
                 </article>
               );
             })
@@ -389,7 +677,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       {/* 2. PROFILE I WYSZUKIWARKA */}
       {subTab === "profiles" && (
         <div className="space-y-4">
-          {/* Wyszukiwarka profili */}
           <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <h3 className="mb-2.5 font-display text-sm font-bold">Szukaj fanów koncertów</h3>
             <form onSubmit={handleSearch} className="flex gap-2">
@@ -453,7 +740,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         {isFol ? (
                           <button
                             type="button"
-                            onClick={() => onUnfollow(prof.id)}
+                            onClick={() => handleUnfollowWrap(prof.id)}
                             className="fl-btn !px-2.5 !py-1 !text-xs"
                           >
                             <IconUserCheck size={14} /> Obserwujesz
@@ -461,7 +748,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onFollow(prof.id)}
+                            onClick={() => handleFollowWrap(prof.id)}
                             className="fl-btn fl-btn-primary !px-2.5 !py-1 !text-xs"
                           >
                             <IconUserPlus size={14} /> Obserwuj
@@ -475,7 +762,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
             )}
           </div>
 
-          {/* Lista obserwowanych */}
           <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <h3 className="mb-3 font-display text-sm font-bold">
               Obserwowani znajomi ({followingList.length})
@@ -527,7 +813,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onUnfollow(f.id)}
+                        onClick={() => handleUnfollowWrap(f.id)}
                         className="fl-btn fl-btn-danger !p-1.5"
                         title="Przestań obserwować"
                       >
@@ -628,7 +914,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         </div>
       )}
 
-      {/* Szuflada Vaul: Podgląd pełnego profilu znajomego w aplikacji */}
+      {/* Szuflada Vaul: Podgląd profilu znajomego */}
       <BottomSheet
         open={!!previewProfile}
         onOpenChange={(o) => !o && setPreviewProfile(null)}

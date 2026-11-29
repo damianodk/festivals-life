@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { toast } from "sonner";
@@ -37,16 +37,101 @@ interface CityPoint {
   concerts: Concert[];
 }
 
+interface ScreenCluster {
+  x: number;
+  y: number;
+  radius: number;
+  count: number;
+  points: CityPoint[];
+}
+
 interface MapPalette {
   isDark: boolean;
   bgTint: string;
   heatStops: [string, string, string, string];
   circleStroke: string;
   textColor: string;
-  textKey: "w" | "d";
   arcColor: string;
+  labelBg: string;
+  labelText: string;
   legendBg: string;
   legendText: string;
+}
+
+const EXTRA_CITIES: Record<string, [number, number]> = {
+  warszawa: [52.2297, 21.0122],
+  krakow: [50.0647, 19.945],
+  poznan: [52.4064, 16.9252],
+  wroclaw: [51.1079, 17.0385],
+  gdansk: [54.352, 18.6466],
+  gdynia: [54.5189, 18.5305],
+  sopot: [54.4416, 18.5601],
+  katowice: [50.2649, 19.0238],
+  chorzow: [50.2975, 18.9546],
+  lodz: [51.7592, 19.456],
+  szczecin: [53.4285, 14.5528],
+  kolobrzeg: [54.1759, 15.5833],
+  slawa: [51.8758, 16.0714],
+  oborniki: [52.6481, 16.8136],
+  kowanowko: [52.6683, 16.8267],
+  berlin: [52.52, 13.405],
+  budapeszt: [47.4979, 19.0402],
+  budapest: [47.4979, 19.0402],
+  split: [43.5081, 16.4402],
+  singapur: [1.3521, 103.8198],
+  singapore: [1.3521, 103.8198],
+  "hradec kralove": [50.2104, 15.8252],
+};
+
+function resolveCoords(
+  city: string,
+  cityCoords: Record<string, [number, number]>
+): [number, number] | null {
+  const fromGeo = getCityCoords(city, cityCoords);
+  if (fromGeo) return fromGeo;
+  const norm = city
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ł/g, "l");
+  return EXTRA_CITIES[norm] || null;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  const n = parseInt(clean.length === 3 ? clean.replace(/(.)/g, "$1$1") : clean, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function buildHeatLut(stops: [string, string, string, string]) {
+  const rgbs = stops.map(hexToRgb);
+  const positions = [0.08, 0.38, 0.7, 1.0];
+  const r = new Uint8Array(256);
+  const g = new Uint8Array(256);
+  const b = new Uint8Array(256);
+  const a = new Uint8Array(256);
+
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    if (i < 5) {
+      a[i] = 0;
+      continue;
+    }
+    let idx = 0;
+    while (idx < positions.length - 2 && t > positions[idx + 1]) idx++;
+    const p0 = positions[idx];
+    const p1 = positions[idx + 1];
+    const f = Math.max(0, Math.min(1, (t - p0) / Math.max(0.001, p1 - p0)));
+    const c0 = rgbs[idx];
+    const c1 = rgbs[idx + 1];
+
+    r[i] = Math.round(c0[0] + (c1[0] - c0[0]) * f);
+    g[i] = Math.round(c0[1] + (c1[1] - c0[1]) * f);
+    b[i] = Math.round(c0[2] + (c1[2] - c0[2]) * f);
+    a[i] = Math.min(228, Math.round(Math.pow(t, 0.68) * 228));
+  }
+  return { r, g, b, a };
 }
 
 function getMapPalette(theme: ThemeId): MapPalette {
@@ -60,8 +145,9 @@ function getMapPalette(theme: ThemeId): MapPalette {
       heatStops: ["#d4d4d8", "#71717a", "#27272a", "#09090b"],
       circleStroke: "#ffffff",
       textColor: "#ffffff",
-      textKey: "w",
       arcColor: "#18181b",
+      labelBg: "rgba(255, 255, 255, 0.92)",
+      labelText: "#111114",
       legendBg: "rgba(255, 255, 255, 0.94)",
       legendText: "#111114",
     };
@@ -73,8 +159,9 @@ function getMapPalette(theme: ThemeId): MapPalette {
       heatStops: ["#3f3f46", "#71717a", "#d4d4d8", "#ffffff"],
       circleStroke: "#09090b",
       textColor: "#09090b",
-      textKey: "d",
       arcColor: "#d4d4d8",
+      labelBg: "rgba(18, 19, 24, 0.9)",
+      labelText: "#f4f4f5",
       legendBg: "rgba(15, 16, 20, 0.92)",
       legendText: "#f4f4f5",
     };
@@ -86,8 +173,9 @@ function getMapPalette(theme: ThemeId): MapPalette {
       heatStops: ["#fda4af", "#f43f5e", "#ea580c", "#9f1239"],
       circleStroke: "#fff8f4",
       textColor: "#ffffff",
-      textKey: "w",
       arcColor: "#e11d48",
+      labelBg: "rgba(255, 248, 244, 0.94)",
+      labelText: "#1c1216",
       legendBg: "rgba(255, 245, 239, 0.94)",
       legendText: "#1c1216",
     };
@@ -98,8 +186,9 @@ function getMapPalette(theme: ThemeId): MapPalette {
     heatStops: ["#6366f1", "#ec4899", "#f97316", "#fde047"],
     circleStroke: "#0d071a",
     textColor: "#ffffff",
-    textKey: "w",
     arcColor: "#f472b6",
+    labelBg: "rgba(15, 11, 28, 0.88)",
+    labelText: "#f8fafc",
     legendBg: "rgba(13, 10, 24, 0.92)",
     legendText: "#f8fafc",
   };
@@ -116,7 +205,6 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
             "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
           ],
           tileSize: 256,
-          attribution: "Esri World Imagery",
         },
       },
       layers: [
@@ -134,7 +222,6 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
           type: "raster",
           tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
           tileSize: 256,
-          attribution: "© OpenStreetMap",
         },
       },
       layers: [
@@ -155,17 +242,8 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
   return {
     version: 8,
     sources: {
-      esriBase: {
-        type: "raster",
-        tiles: [baseUrl],
-        tileSize: 256,
-        attribution: "Esri, HERE, Garmin",
-      },
-      esriRef: {
-        type: "raster",
-        tiles: [refUrl],
-        tileSize: 256,
-      },
+      esriBase: { type: "raster", tiles: [baseUrl], tileSize: 256 },
+      esriRef: { type: "raster", tiles: [refUrl], tileSize: 256 },
     },
     layers: [
       { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
@@ -173,64 +251,16 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
         id: "esri-base",
         type: "raster",
         source: "esriBase",
-        paint: {
-          "raster-opacity": 0.9,
-          "raster-contrast": palette.isDark ? 0.12 : 0.06,
-        },
+        paint: { "raster-opacity": 0.9, "raster-contrast": palette.isDark ? 0.12 : 0.06 },
       },
       {
         id: "esri-ref",
         type: "raster",
         source: "esriRef",
-        paint: {
-          "raster-opacity": 0.58,
-        },
+        paint: { "raster-opacity": 0.5 },
       },
     ],
   };
-}
-
-function createLabelImageData(text: string, color: string): ImageData | null {
-  const size = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = color;
-  ctx.font = `800 ${text.length >= 3 ? 20 : 23}px system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, size / 2, size / 2 + 1);
-  return ctx.getImageData(0, 0, size, size);
-}
-
-function buildArcCoordinates(
-  from: [number, number],
-  to: [number, number],
-  steps = 28
-): [number, number][] {
-  const [x1, y1] = from;
-  const [x2, y2] = to;
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const dist = Math.hypot(dx, dy);
-  const mx = (x1 + x2) / 2;
-  const my = (y1 + y2) / 2;
-  const lift = Math.min(dist * 0.22, 16);
-  const cx = mx - (dy / (dist || 1)) * lift * 0.35;
-  const cy = my + lift;
-
-  const coords: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const inv = 1 - t;
-    const x = inv * inv * x1 + 2 * inv * t * cx + t * t * x2;
-    const y = inv * inv * y1 + 2 * inv * t * cy + t * t * y2;
-    coords.push([x, y]);
-  }
-  return coords;
 }
 
 const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number; pitch: number }> = {
@@ -241,12 +271,14 @@ const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number
 
 export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords, theme }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const styleReadyRef = useRef(false);
+  const hitTargetsRef = useRef<ScreenCluster[]>([]);
 
   const [scope, setScope] = useState<ScopePreset>("pl");
   const [basemap, setBasemap] = useState<BasemapMode>("auto");
-  const [radius, setRadius] = useState<number>(42);
+  const [radius, setRadius] = useState<number>(48);
   const [intensity, setIntensity] = useState<number>(6);
   const [showPoints, setShowPoints] = useState<boolean>(true);
   const [showArcs, setShowArcs] = useState<boolean>(true);
@@ -256,6 +288,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
   const [exporting, setExporting] = useState<boolean>(false);
 
   const palette = useMemo(() => getMapPalette(theme), [theme]);
+  const heatLut = useMemo(() => buildHeatLut(palette.heatStops), [palette.heatStops]);
   const homeLatLng = settings.hometown_coords || [52.4064, 16.9252];
 
   const cityPoints = useMemo<CityPoint[]>(() => {
@@ -263,7 +296,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     for (const c of concerts) {
       const city = (c.miasto || "").trim();
       if (!city) continue;
-      const coords = getCityCoords(city, cityCoords);
+      const coords = resolveCoords(city, cityCoords);
       if (!coords) continue;
       const key = city.toLowerCase();
       const existing = map.get(key);
@@ -288,16 +321,13 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [concerts, cityCoords, homeLatLng]);
 
-  const maxCount = useMemo(
-    () => Math.max(1, ...cityPoints.map((p) => p.count)),
-    [cityPoints]
-  );
+  const maxCount = useMemo(() => Math.max(1, ...cityPoints.map((p) => p.count)), [cityPoints]);
 
   const totalRoundTripKm = useMemo(() => {
     const seenTrips = new Set<string>();
     let total = 0;
     for (const c of concerts) {
-      const coords = getCityCoords(c.miasto, cityCoords);
+      const coords = resolveCoords(c.miasto, cityCoords);
       if (!coords) continue;
       const tk = `${c.rok}|${c.event}|${(c.miasto || "").toLowerCase()}`;
       if (seenTrips.has(tk)) continue;
@@ -308,288 +338,266 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     return total;
   }, [concerts, cityCoords, homeLatLng]);
 
-  const geoData = useMemo(() => {
-    const cityFeatures = cityPoints.map((pt) => ({
-      type: "Feature" as const,
-      geometry: { type: "Point" as const, coordinates: [pt.lng, pt.lat] },
-      properties: {
-        city: pt.city,
-        count: pt.count,
-        weight: Math.max(0.2, pt.count / maxCount),
-        km: pt.kmFromHome,
-      },
-    }));
-
-    const arcFeatures = cityPoints
-      .filter((pt) => pt.kmFromHome > 15)
-      .map((pt) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "LineString" as const,
-          coordinates: buildArcCoordinates([homeLatLng[1], homeLatLng[0]], [pt.lng, pt.lat]),
-        },
-        properties: {
-          city: pt.city,
-          count: pt.count,
-          weight: pt.count / maxCount,
-        },
-      }));
-
-    return {
-      citiesFC: { type: "FeatureCollection" as const, features: cityFeatures },
-      arcsFC: { type: "FeatureCollection" as const, features: arcFeatures },
-    };
-  }, [cityPoints, maxCount, homeLatLng]);
-
-  const cityPointsRef = useRef(cityPoints);
-  cityPointsRef.current = cityPoints;
-
-  const paintStateRef = useRef({
-    palette,
-    geoData,
+  const stateRef = useRef({
+    cityPoints,
     maxCount,
+    homeLatLng,
+    palette,
+    heatLut,
     radius,
     intensity,
     showPoints,
     showArcs,
+    pitch3D,
   });
-  paintStateRef.current = {
-    palette,
-    geoData,
+  stateRef.current = {
+    cityPoints,
     maxCount,
+    homeLatLng,
+    palette,
+    heatLut,
     radius,
     intensity,
     showPoints,
     showArcs,
+    pitch3D,
   };
 
-  const paintLayers = (map: maplibregl.Map) => {
+  const dotColorForCount = useCallback(
+    (count: number, maxVal = maxCount, stops = palette.heatStops) => {
+      const ratio = count / Math.max(1, maxVal);
+      if (ratio >= 0.7) return stops[3];
+      if (ratio >= 0.35) return stops[2];
+      if (ratio >= 0.12) return stops[1];
+      return stops[0];
+    },
+    [maxCount, palette.heatStops]
+  );
+
+  // Główny renderer 60 fps (HeatMapa + Trasy Beziera + Klastry + Punkty Retina)
+  const drawOverlay = useCallback(() => {
+    const map = mapRef.current;
+    const canvas = overlayRef.current;
+    if (!map || !canvas) return;
+
     const {
-      palette: pal,
-      geoData: gd,
+      cityPoints: pts,
       maxCount: mx,
+      homeLatLng: home,
+      palette: pal,
+      heatLut: lut,
       radius: rad,
       intensity: inten,
       showPoints: sPts,
       showArcs: sArcs,
-    } = paintStateRef.current;
+    } = stateRef.current;
 
-    const [c1, c2, c3, c4] = pal.heatStops;
-    const visPoints = sPts ? "visible" : "none";
-    const lblPrefix = `lbl-${pal.textKey}-`;
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight;
+    if (cssW < 10 || cssH < 10) return;
 
-    if (!map.getSource("heat-source")) {
-      map.addSource("heat-source", { type: "geojson", data: gd.citiesFC });
-    } else {
-      (map.getSource("heat-source") as maplibregl.GeoJSONSource).setData(gd.citiesFC);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
-    if (!map.getSource("arcs-source")) {
-      map.addSource("arcs-source", { type: "geojson", data: gd.arcsFC });
-    } else {
-      (map.getSource("arcs-source") as maplibregl.GeoJSONSource).setData(gd.arcsFC);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    if (!pts.length) {
+      hitTargetsRef.current = [];
+      return;
     }
 
-    if (!map.getSource("cities-source")) {
-      map.addSource("cities-source", {
-        type: "geojson",
-        data: gd.citiesFC,
-        cluster: true,
-        clusterMaxZoom: 6,
-        clusterRadius: 38,
-        clusterProperties: {
-          sumConcerts: ["+", ["get", "count"]],
-        },
-      });
-    } else {
-      (map.getSource("cities-source") as maplibregl.GeoJSONSource).setData(gd.citiesFC);
+    const zoom = map.getZoom();
+    const projected = pts.map((pt) => {
+      const p = map.project([pt.lng, pt.lat]);
+      return { pt, x: p.x, y: p.y };
+    });
+
+    // 1. WARSTWA HEATMAPY (połowa rozdzielczości dla płynnych 60 fps i miękkiego blasku)
+    const hw = Math.max(1, Math.floor(cssW / 2));
+    const hh = Math.max(1, Math.floor(cssH / 2));
+    if (!heatCanvasRef.current) {
+      heatCanvasRef.current = document.createElement("canvas");
+    }
+    const heatCanvas = heatCanvasRef.current;
+    if (heatCanvas.width !== hw || heatCanvas.height !== hh) {
+      heatCanvas.width = hw;
+      heatCanvas.height = hh;
+    }
+    const hctx = heatCanvas.getContext("2d", { willReadFrequently: true });
+    if (hctx) {
+      hctx.clearRect(0, 0, hw, hh);
+      const zoomScale = Math.max(0.65, Math.min(1.65, zoom / 5.0));
+      const baseR = Math.max(12, (rad * zoomScale) / 2);
+
+      for (const item of projected) {
+        const hx = item.x / 2;
+        const hy = item.y / 2;
+        if (hx < -baseR * 2 || hx > hw + baseR * 2 || hy < -baseR * 2 || hy > hh + baseR * 2) {
+          continue;
+        }
+        const weight = 0.28 + 0.72 * Math.sqrt(item.pt.count / mx);
+        const rHere = baseR * (0.78 + 0.48 * weight);
+        const alpha = Math.min(0.96, weight * (0.24 + inten * 0.095));
+
+        const grad = hctx.createRadialGradient(hx, hy, 0, hx, hy, rHere);
+        grad.addColorStop(0, `rgba(0,0,0,${alpha.toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(0,0,0,${(alpha * 0.48).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        hctx.fillStyle = grad;
+        hctx.beginPath();
+        hctx.arc(hx, hy, rHere, 0, Math.PI * 2);
+        hctx.fill();
+      }
+
+      const img = hctx.getImageData(0, 0, hw, hh);
+      const data = img.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a > 4) {
+          data[i] = lut.r[a];
+          data[i + 1] = lut.g[a];
+          data[i + 2] = lut.b[a];
+          data[i + 3] = lut.a[a];
+        }
+      }
+      hctx.putImageData(img, 0, 0);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(heatCanvas, 0, 0, cssW, cssH);
+      ctx.restore();
     }
 
-    // 1. Heatmap GPU Layer
-    const heatOpacity = Math.min(0.95, 0.45 + inten * 0.05);
-    if (!map.getLayer("fest-heat")) {
-      map.addLayer({
-        id: "fest-heat",
-        type: "heatmap",
-        source: "heat-source",
-        paint: {
-          "heatmap-weight": ["interpolate", ["linear"], ["get", "weight"], 0, 0.25, 1, 1.35],
-          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 1, inten * 0.22, 8, inten * 0.42],
-          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 1, rad * 0.6, 8, rad * 1.45],
-          "heatmap-opacity": heatOpacity,
-          "heatmap-color": [
-            "interpolate",
-            ["linear"],
-            ["heatmap-density"],
-            0, "rgba(0,0,0,0)",
-            0.18, c1,
-            0.45, c2,
-            0.72, c3,
-            1, c4,
-          ],
-        },
-      });
-    } else {
-      map.setPaintProperty("fest-heat", "heatmap-intensity", [
-        "interpolate", ["linear"], ["zoom"], 1, inten * 0.22, 8, inten * 0.42,
-      ]);
-      map.setPaintProperty("fest-heat", "heatmap-radius", [
-        "interpolate", ["linear"], ["zoom"], 1, rad * 0.6, 8, rad * 1.45,
-      ]);
-      map.setPaintProperty("fest-heat", "heatmap-opacity", heatOpacity);
-      map.setPaintProperty("fest-heat", "heatmap-color", [
-        "interpolate", ["linear"], ["heatmap-density"],
-        0, "rgba(0,0,0,0)",
-        0.18, c1,
-        0.45, c2,
-        0.72, c3,
-        1, c4,
-      ]);
+    // 2. WARSTWA ŁUKÓW TRAS Z HOMETOWN
+    if (sArcs) {
+      const hp = map.project([home[1], home[0]]);
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = pal.arcColor;
+
+      for (const item of projected) {
+        if (item.pt.kmFromHome <= 15) continue;
+        const dx = item.x - hp.x;
+        const dy = item.y - hp.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 10) continue;
+
+        const mxp = (hp.x + item.x) / 2;
+        const myp = (hp.y + item.y) / 2;
+        const lift = Math.min(dist * 0.24, 95);
+        const cx = mxp - (dy / dist) * lift * 0.35;
+        const cy = myp - lift;
+
+        ctx.globalAlpha = 0.42 + (item.pt.count / mx) * 0.36;
+        ctx.lineWidth = 1.3 + (item.pt.count / mx) * 1.4;
+        ctx.beginPath();
+        ctx.moveTo(hp.x, hp.y);
+        ctx.quadraticCurveTo(cx, cy, item.x, item.y);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
-    // 2. Trip Arcs Layer
-    if (!map.getLayer("fest-arcs")) {
-      map.addLayer({
-        id: "fest-arcs",
-        type: "line",
-        source: "arcs-source",
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
-          visibility: sArcs ? "visible" : "none",
-        },
-        paint: {
-          "line-color": pal.arcColor,
-          "line-width": ["interpolate", ["linear"], ["get", "weight"], 0, 1.2, 1, 2.6],
-          "line-opacity": 0.58,
-          "line-dasharray": [2.2, 2.2],
-        },
-      });
-    } else {
-      map.setLayoutProperty("fest-arcs", "visibility", sArcs ? "visible" : "none");
-      map.setPaintProperty("fest-arcs", "line-color", pal.arcColor);
+    // 3. WARSTWA KLASTROWANYCH PUNKTÓW MIAST + LICZNIKI
+    const clusters: ScreenCluster[] = [];
+    if (sPts) {
+      const clusterDist = zoom < 6.4 ? 34 : 0;
+
+      for (const item of projected) {
+        if (item.x < -40 || item.x > cssW + 40 || item.y < -40 || item.y > cssH + 40) {
+          continue;
+        }
+        let merged = false;
+        if (clusterDist > 0) {
+          for (const cl of clusters) {
+            if (Math.hypot(item.x - cl.x, item.y - cl.y) < clusterDist) {
+              cl.points.push(item.pt);
+              cl.count += item.pt.count;
+              merged = true;
+              break;
+            }
+          }
+        }
+        if (!merged) {
+          clusters.push({
+            x: item.x,
+            y: item.y,
+            radius: 10,
+            count: item.pt.count,
+            points: [item.pt],
+          });
+        }
+      }
+
+      // Oblicz promienie i narysuj od najmniejszych do największych (liderzy zawsze na wierzchu)
+      for (const cl of clusters) {
+        const isMulti = cl.points.length > 1;
+        cl.radius = isMulti
+          ? Math.min(28, 13 + Math.sqrt(cl.count) * 1.9)
+          : Math.min(26, 7.5 + Math.sqrt(cl.count / mx) * 17.5);
+      }
+      clusters.sort((a, b) => a.count - b.count);
+
+      for (const cl of clusters) {
+        const isMulti = cl.points.length > 1;
+        const fill = dotColorForCount(cl.count, mx, pal.heatStops);
+
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.38)";
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.lineWidth = isMulti ? 2.6 : 2.1;
+        ctx.strokeStyle = pal.circleStroke;
+        ctx.beginPath();
+        ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Liczba koncertów w środku
+        if (cl.count >= 2 || isMulti) {
+          ctx.fillStyle = pal.textColor;
+          ctx.font = `800 ${cl.radius >= 18 ? 12 : 10.5}px system-ui, -apple-system, sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(cl.count), cl.x, cl.y + 0.5);
+        }
+
+        // Etykieta miasta przy przybliżeniu dla głównych miast
+        if (!isMulti && zoom >= 5.1 && cl.count >= 6) {
+          const lbl = cl.points[0].city;
+          ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+          const tw = ctx.measureText(lbl).width + 10;
+          const lx = cl.x - tw / 2;
+          const ly = cl.y + cl.radius + 4;
+          ctx.fillStyle = pal.labelBg;
+          ctx.beginPath();
+          ctx.roundRect(lx, ly, tw, 16, 8);
+          ctx.fill();
+          ctx.fillStyle = pal.labelText;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(lbl, cl.x, ly + 8.5);
+        }
+      }
     }
 
-    // 3. Clustered Cities Layer
-    const midStop = Math.max(10, Math.round(mx * 0.5));
-    const topStop = Math.max(midStop + 5, mx);
+    hitTargetsRef.current = clusters;
+  }, [dotColorForCount]);
 
-    if (!map.getLayer("fest-clusters")) {
-      map.addLayer({
-        id: "fest-clusters",
-        type: "circle",
-        source: "cities-source",
-        filter: ["has", "point_count"],
-        layout: { visibility: visPoints },
-        paint: {
-          "circle-color": [
-            "interpolate", ["linear"], ["get", "sumConcerts"],
-            2, c2,
-            midStop, c3,
-            topStop, c4,
-          ],
-          "circle-radius": [
-            "interpolate", ["linear"], ["get", "sumConcerts"],
-            2, 15,
-            20, 21,
-            Math.max(40, mx), 28,
-          ],
-          "circle-stroke-width": 2.5,
-          "circle-stroke-color": pal.circleStroke,
-        },
-      });
-    } else {
-      map.setLayoutProperty("fest-clusters", "visibility", visPoints);
-      map.setPaintProperty("fest-clusters", "circle-stroke-color", pal.circleStroke);
-      map.setPaintProperty("fest-clusters", "circle-color", [
-        "interpolate", ["linear"], ["get", "sumConcerts"],
-        2, c2,
-        midStop, c3,
-        topStop, c4,
-      ]);
-    }
-
-    if (!map.getLayer("fest-cluster-count")) {
-      map.addLayer({
-        id: "fest-cluster-count",
-        type: "symbol",
-        source: "cities-source",
-        filter: ["has", "point_count"],
-        layout: {
-          visibility: visPoints,
-          "icon-image": ["concat", lblPrefix, ["to-string", ["get", "sumConcerts"]]],
-          "icon-allow-overlap": true,
-          "icon-ignore-placement": true,
-        },
-      });
-    } else {
-      map.setLayoutProperty("fest-cluster-count", "visibility", visPoints);
-      map.setLayoutProperty("fest-cluster-count", "icon-image", [
-        "concat", lblPrefix, ["to-string", ["get", "sumConcerts"]],
-      ]);
-    }
-
-    // 4. Individual City Points Layer
-    if (!map.getLayer("fest-points")) {
-      map.addLayer({
-        id: "fest-points",
-        type: "circle",
-        source: "cities-source",
-        filter: ["!", ["has", "point_count"]],
-        layout: { visibility: visPoints },
-        paint: {
-          "circle-color": [
-            "interpolate", ["linear"], ["get", "weight"],
-            0, c1,
-            0.35, c2,
-            0.7, c3,
-            1, c4,
-          ],
-          "circle-radius": [
-            "interpolate", ["linear"], ["get", "weight"],
-            0, 8,
-            0.3, 14,
-            0.7, 20,
-            1, 26,
-          ],
-          "circle-stroke-width": 2.2,
-          "circle-stroke-color": pal.circleStroke,
-        },
-      });
-    } else {
-      map.setLayoutProperty("fest-points", "visibility", visPoints);
-      map.setPaintProperty("fest-points", "circle-stroke-color", pal.circleStroke);
-      map.setPaintProperty("fest-points", "circle-color", [
-        "interpolate", ["linear"], ["get", "weight"],
-        0, c1,
-        0.35, c2,
-        0.7, c3,
-        1, c4,
-      ]);
-    }
-
-    if (!map.getLayer("fest-point-count")) {
-      map.addLayer({
-        id: "fest-point-count",
-        type: "symbol",
-        source: "cities-source",
-        filter: ["all", ["!", ["has", "point_count"]], [">=", ["get", "count"], 2]],
-        layout: {
-          visibility: visPoints,
-          "icon-image": ["concat", lblPrefix, ["to-string", ["get", "count"]]],
-          "icon-allow-overlap": true,
-          "icon-ignore-placement": true,
-        },
-      });
-    } else {
-      map.setLayoutProperty("fest-point-count", "visibility", visPoints);
-      map.setLayoutProperty("fest-point-count", "icon-image", [
-        "concat", lblPrefix, ["to-string", ["get", "count"]],
-      ]);
-    }
-  };
-
-  // Init MapLibre instance once
+  // Inicjalizacja MapLibre
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const cam = SCOPE_CAMERA.pl;
@@ -608,87 +616,79 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
 
-    map.on("styleimagemissing", (e) => {
-      const id = e.id || "";
-      if (!id.startsWith("lbl-")) return;
-      const parts = id.split("-");
-      const color = parts[1] === "d" ? "#09090b" : "#ffffff";
-      const label = parts.slice(2).join("-");
-      const imgData = createLabelImageData(label, color);
-      if (imgData && !map.hasImage(id)) {
-        map.addImage(id, imgData, { pixelRatio: 2 });
-      }
+    map.on("render", drawOverlay);
+    map.on("move", drawOverlay);
+    map.on("resize", drawOverlay);
+    map.on("load", () => {
+      map.resize();
+      drawOverlay();
     });
 
-    const handleReady = () => {
-      styleReadyRef.current = true;
-      paintLayers(map);
-      map.resize();
+    const findHit = (px: number, py: number): ScreenCluster | null => {
+      const targets = hitTargetsRef.current;
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const cl = targets[i];
+        if (Math.hypot(px - cl.x, py - cl.y) <= cl.radius + 7) {
+          return cl;
+        }
+      }
+      return null;
     };
 
-    map.on("style.load", handleReady);
-    map.on("load", handleReady);
-    map.on("error", () => {});
-
-    map.on("click", "fest-clusters", async (e) => {
-      const feature = e.features?.[0];
-      const clusterId = feature?.properties?.cluster_id;
-      const src = map.getSource("cities-source") as maplibregl.GeoJSONSource | undefined;
-      if (!src || clusterId === undefined || !feature?.geometry || feature.geometry.type !== "Point") {
-        return;
-      }
-      try {
-        const zoom = await src.getClusterExpansionZoom(clusterId);
-        map.easeTo({
-          center: feature.geometry.coordinates as [number, number],
-          zoom: Math.min(zoom + 0.6, 10),
-          duration: 450,
-        });
-      } catch {
-        // ignore
-      }
+    map.on("mousemove", (e) => {
+      const hit = findHit(e.point.x, e.point.y);
+      map.getCanvas().style.cursor = hit ? "pointer" : "";
     });
 
-    map.on("click", "fest-points", (e) => {
-      const cityName = e.features?.[0]?.properties?.city;
-      if (!cityName) return;
-      const found = cityPointsRef.current.find(
-        (p) => p.city.toLowerCase() === String(cityName).toLowerCase()
-      );
-      if (found) {
-        setSelectedCity(found);
+    map.on("click", (e) => {
+      const hit = findHit(e.point.x, e.point.y);
+      if (!hit) return;
+      if (hit.points.length > 1) {
+        const avgLng = hit.points.reduce((s, p) => s + p.lng, 0) / hit.points.length;
+        const avgLat = hit.points.reduce((s, p) => s + p.lat, 0) / hit.points.length;
         map.flyTo({
-          center: [found.lng, found.lat],
+          center: [avgLng, avgLat],
+          zoom: Math.min(map.getZoom() + 2.1, 9.2),
+          pitch: stateRef.current.pitch3D ? 24 : 0,
+          duration: 500,
+        });
+      } else {
+        const pt = hit.points[0];
+        setSelectedCity(pt);
+        map.flyTo({
+          center: [pt.lng, pt.lat],
           zoom: Math.max(map.getZoom(), 6.8),
-          pitch: pitch3D ? 28 : 0,
+          pitch: stateRef.current.pitch3D ? 26 : 0,
           duration: 550,
         });
       }
     });
 
-    map.on("mouseenter", "fest-points", () => { map.getCanvas().style.cursor = "pointer"; });
-    map.on("mouseleave", "fest-points", () => { map.getCanvas().style.cursor = ""; });
-    map.on("mouseenter", "fest-clusters", () => { map.getCanvas().style.cursor = "pointer"; });
-    map.on("mouseleave", "fest-clusters", () => { map.getCanvas().style.cursor = ""; });
-
     mapRef.current = map;
-
-    const rafId = requestAnimationFrame(() => map.resize());
-    const tId = window.setTimeout(() => map.resize(), 260);
-    const onWinResize = () => map.resize();
+    const rafId = requestAnimationFrame(() => {
+      map.resize();
+      drawOverlay();
+    });
+    const tId = window.setTimeout(() => {
+      map.resize();
+      drawOverlay();
+    }, 240);
+    const onWinResize = () => {
+      map.resize();
+      drawOverlay();
+    };
     window.addEventListener("resize", onWinResize);
 
     return () => {
       cancelAnimationFrame(rafId);
       clearTimeout(tId);
       window.removeEventListener("resize", onWinResize);
-      styleReadyRef.current = false;
       map.remove();
       mapRef.current = null;
     };
-  }, []);
+  }, [drawOverlay]);
 
-  // Switch basemap or theme style cleanly
+  // Przełączanie podkładu przy zmianie motywu lub trybu mapy
   const lastStyleSig = useRef<string>(`${basemap}:${palette.isDark}:${palette.bgTint}`);
   useEffect(() => {
     const map = mapRef.current;
@@ -696,17 +696,17 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     const sig = `${basemap}:${palette.isDark}:${palette.bgTint}`;
     if (sig !== lastStyleSig.current) {
       lastStyleSig.current = sig;
-      styleReadyRef.current = false;
       map.setStyle(buildBasemapStyle(basemap, palette));
-    } else if (styleReadyRef.current || map.isStyleLoaded()) {
-      paintLayers(map);
     }
-  }, [basemap, palette, geoData, radius, intensity, showPoints, showArcs]);
+  }, [basemap, palette]);
+
+  // Natychmiastowe przerysowanie nakładki przy zmianie suwaków, motywów lub filtrów
+  useEffect(() => {
+    drawOverlay();
+  }, [cityPoints, palette, radius, intensity, showPoints, showArcs, drawOverlay]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.easeTo({ pitch: pitch3D ? SCOPE_CAMERA[scope].pitch : 0, duration: 350 });
+    mapRef.current?.easeTo({ pitch: pitch3D ? SCOPE_CAMERA[scope].pitch : 0, duration: 350 });
   }, [pitch3D]);
 
   const jumpToScope = (nextScope: ScopePreset) => {
@@ -725,16 +725,18 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     mapRef.current?.flyTo({
       center: [pt.lng, pt.lat],
       zoom: 7.2,
-      pitch: pitch3D ? 28 : 0,
+      pitch: pitch3D ? 26 : 0,
       duration: 650,
     });
   };
 
   const handleExportHD = () => {
     const map = mapRef.current;
-    if (!map || exporting) return;
+    const overlay = overlayRef.current;
+    if (!map || !overlay || exporting) return;
     setExporting(true);
     try {
+      drawOverlay();
       const glCanvas = map.getCanvas();
       const out = document.createElement("canvas");
       const scale = Math.max(2, window.devicePixelRatio || 2);
@@ -746,6 +748,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       if (!ctx) throw new Error("Canvas context unavailable");
 
       ctx.drawImage(glCanvas, 0, 0, w, h);
+      ctx.drawImage(overlay, 0, 0, w, h);
 
       const pad = Math.round(22 * scale);
       const boxH = Math.round(52 * scale);
@@ -783,23 +786,22 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     }
   };
 
-  const dotColorForCount = (count: number) => {
-    const ratio = count / maxCount;
-    if (ratio >= 0.7) return palette.heatStops[3];
-    if (ratio >= 0.35) return palette.heatStops[2];
-    if (ratio >= 0.12) return palette.heatStops[1];
-    return palette.heatStops[0];
-  };
-
   return (
     <div
       className="relative w-full overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]"
       style={{ height: "calc(100dvh - 190px)", minHeight: "480px" }}
     >
-      {/* WebGL Map Canvas — absolute inset-0 gwarantuje 100% wysokości na iOS i Desktopie */}
+      {/* 1. WebGL Basemap */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Pływający górny pasek: Polska / Europa / Świat + Ikony Ustawień i Eksportu */}
+      {/* 2. Zsynchronizowana nakładka Retina: HeatMapa + Trasy + Klastry */}
+      <canvas
+        ref={overlayRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+        style={{ zIndex: 2 }}
+      />
+
+      {/* 3. Pływający górny pasek */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-center justify-between gap-2 pl-10">
         <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
           {(
@@ -847,7 +849,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         </div>
       </div>
 
-      {/* Pływający dolny pasek Top Miasta */}
+      {/* 4. Pływający dolny pasek Top Miasta */}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-col gap-2">
         <div className="pointer-events-auto flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
           {cityPoints.slice(0, 12).map((pt) => (
@@ -869,7 +871,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
           ))}
         </div>
 
-        {/* Kompaktowy pasek metryk na dole mapy */}
         <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/90 px-3.5 py-2 text-[11px] backdrop-blur-md">
           <div className="flex items-center gap-2 truncate">
             <IconRoute size={14} className="shrink-0 text-[var(--accent)]" />
@@ -935,8 +936,8 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
               </div>
               <input
                 type="range"
-                min={16}
-                max={85}
+                min={18}
+                max={95}
                 value={radius}
                 onChange={(e) => setRadius(Number(e.target.value))}
                 className="w-full accent-[var(--accent)]"

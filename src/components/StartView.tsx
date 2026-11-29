@@ -43,6 +43,7 @@ import {
 import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
 import { KindToggle } from "./ui/SmoothControls";
+import { FriendOverlapBadge, matchUpcomingFriends, useFriendsOverlap } from "./ui/FriendOverlapBadge";
 
 const MONTH_LABELS = [
   "Sty", "Lut", "Mar", "Kwi", "Maj", "Cze",
@@ -226,6 +227,7 @@ export const StartView: React.FC<any> = (props) => {
   const [typeSearch, setTypeSearch] = useState("");
   const [, setDataRevision] = useState(0);
 
+  const friendsOverlap = useFriendsOverlap(!props.isPublicView);
   const [dossierArtist, setDossierArtist] = useState<string | null>(null);
   const [playingArtist, setPlayingArtist] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -961,6 +963,7 @@ export const StartView: React.FC<any> = (props) => {
                   <div className="truncate text-xs text-[var(--text-muted)]">
                     {u.event ? `${u.event} · ` : ""}
                     {u.miasto} · {u.data}
+                  <FriendOverlapBadge friends={matchUpcomingFriends(friendsOverlap, u.event, u.artysta, u.rok)} prefix="Jedzie też" />
                   </div>
                 </div>
                 <span className="ml-2 shrink-0 rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-semibold">

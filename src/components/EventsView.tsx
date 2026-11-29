@@ -21,6 +21,7 @@ import {
 } from "../lib/concertKind";
 import { BottomSheet } from "./ui/BottomSheet";
 import { SegmentedControl } from "./ui/SmoothControls";
+import { FriendOverlapBadge, matchPastFriends, useFriendsOverlap } from "./ui/FriendOverlapBadge";
 
 interface EventsViewProps {
   allConcerts: Concert[];
@@ -79,6 +80,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onDeleteClashSlot,
 }) => {
   const [subTab, setSubTab] = useState<"cards" | "concerts" | "crew" | "clash">("cards");
+  const friendsOverlap = useFriendsOverlap(!isPublicView);
   const [expandedLineups, setExpandedLineups] = useState<Set<string>>(new Set());
   const [selectedEventKey, setSelectedEventKey] = useState<string>("");
   const [kindFilter, setKindFilter] = useState<"all" | "festival" | "solo">("all");
@@ -330,6 +332,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   </div>
                   <div className="text-xs text-[var(--text-muted)]">
                     {g.miejsce || "—"} • {g.miasto || "—"}, {g.kraj}
+                    {!isPublicView && (
+                      <FriendOverlapBadge friends={matchPastFriends(friendsOverlap, g.event, g.rok)} prefix="Byli też" />
+                    )}
                     {g.crews.size > 0 && !isPublicView && (
                       <div className="mt-1">
                         Ekipa: <strong className="text-[var(--text)]">{[...g.crews].join(", ")}</strong>
