@@ -28,167 +28,29 @@ import {
   IconFilterOff,
 } from "@tabler/icons-react";
 import {
-  ResolvedArtist,
+  type ResolvedArtist,
   loadLocalArtistCache,
   resolveArtistsBatch,
 } from "../lib/artistResolver";
 import { getCityCoords, haversineKm } from "../lib/geo";
+import {
+  type ConcertKind,
+  getConcertKind,
+  kindToLabel,
+  loadTypeOverrides,
+  saveConcertKindLocal,
+} from "../lib/concertKind";
 import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
-
-export type ConcertKind = "solowy" | "festiwal";
-
-export const CONCERT_TYPE_STORAGE_KEY = "festlife_concert_types_v1";
-
-export function loadTypeOverrides(): Record<string, ConcertKind> {
-  try {
-    const raw = localStorage.getItem(CONCERT_TYPE_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
-}
-
-export function getConcertCompositeKey(c: any): string {
-  return `meta:${(c.artysta || "").trim().toLowerCase()}|${String(
-    c.data || c.rok || ""
-  ).trim()}|${(c.event || "").trim().toLowerCase()}|${(c.miasto || "")
-    .trim()
-    .toLowerCase()}`;
-}
-
-export function saveConcertKindLocal(c: any, kind: ConcertKind): Record<string, ConcertKind> {
-  const current = loadTypeOverrides();
-  const next = { ...current };
-  if (c.id !== undefined && c.id !== null) {
-    next[String(c.id)] = kind;
-  }
-  next[getConcertCompositeKey(c)] = kind;
-  try {
-    localStorage.setItem(CONCERT_TYPE_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
-  window.dispatchEvent(new Event("festlife:concert-updated"));
-  return next;
-}
-
-export function inferKindFromFields(eventName?: string, artistName?: string): ConcertKind {
-  const ev = String(eventName || "").trim().toLowerCase();
-  const art = String(artistName || "").trim().toLowerCase();
-  if (!ev || ev === art || /^koncert(\s+solowy)?$/i.test(ev)) return "solowy";
-
-  if (
-    ev.includes("fest") ||
-    ev.includes("open'er") ||
-    ev.includes("open’er") ||
-    ev.includes("opener") ||
-    ev.includes("orange") ||
-    ev.includes("pol'and'rock") ||
-    ev.includes("pol’and’rock") ||
-    ev.includes("polandrock") ||
-    ev.includes("woodstock") ||
-    ev.includes("tauron") ||
-    ev.includes("audioriver") ||
-    ev.includes("mystic") ||
-    ev.includes("sziget") ||
-    ev.includes("primavera") ||
-    ev.includes("coachella") ||
-    ev.includes("glastonbury") ||
-    ev.includes("rock am ring") ||
-    ev.includes("rock im park") ||
-    ev.includes("nova rock") ||
-    ev.includes("colours") ||
-    ev.includes("pohoda") ||
-    ev.includes("roskilde") ||
-    ev.includes("werchter") ||
-    ev.includes("pukkelpop") ||
-    ev.includes("jarocin") ||
-    ev.includes("męskie granie") ||
-    ev.includes("meskie granie") ||
-    ev.includes("salt wave") ||
-    ev.includes("sun festival") ||
-    ev.includes("clout") ||
-    ev.includes("sbt") ||
-    ev.includes("tomorrowland") ||
-    ev.includes("ultra") ||
-    ev.includes("exit")
-  ) {
-    return "festiwal";
-  }
-
-  return "solowy";
-}
-
-export function detectConcertKind(
-  c: any,
-  overrides?: Record<string, ConcertKind>,
-  eventsMeta?: Record<string, EventMeta>,
-  allConcerts?: any[]
-): ConcertKind {
-  const map = overrides || loadTypeOverrides();
-  if (c.id !== undefined && c.id !== null && map[String(c.id)]) {
-    return map[String(c.id)];
-  }
-  const compKey = getConcertCompositeKey(c);
-  if (map[compKey]) {
-    return map[compKey];
-  }
-
-  // Sprawdź zapisane pole podgatunek (używane przez AddView i EventsView) lub typ/rodzaj
-  const rawTyp = String(c.podgatunek || c.typ || c.type || c.rodzaj || "")
-    .trim()
-    .toLowerCase();
-  if (rawTyp === "solowy" || rawTyp === "solo" || rawTyp === "koncert solowy" || rawTyp === "klubowy") {
-    return "solowy";
-  }
-  if (rawTyp === "festiwal" || rawTyp === "festival" || rawTyp === "fest") {
-    return "festiwal";
-  }
-
-  const ev = String(c.event || "").trim();
-  if (!ev || /^koncert(\s+solowy)?$/i.test(ev)) return "solowy";
-
-  if (eventsMeta) {
-    const key = `${ev}|${c.rok || "?"}`;
-    if ((eventsMeta[key]?.lineup?.length || 0) > 1) return "festiwal";
-  }
-
-  if (allConcerts && allConcerts.length > 0) {
-    const sameEventArtists = new Set(
-      allConcerts
-        .filter(
-          (other) =>
-            String(other.event || "").trim().toLowerCase() === ev.toLowerCase() &&
-            String(other.rok || "") === String(c.rok || "")
-        )
-        .map((other) => String(other.artysta || "").trim().toLowerCase())
-        .filter(Boolean)
-    );
-    if (sameEventArtists.size > 1) return "festiwal";
-  }
-
-  return inferKindFromFields(c.event, c.artysta);
-}
+import { KindToggle } from "./ui/SmoothControls";
 
 const MONTH_LABELS = [
-  "Sty",
-  "Lut",
-  "Mar",
-  "Kwi",
-  "Maj",
-  "Cze",
-  "Lip",
-  "Sie",
-  "Wrz",
-  "Paź",
-  "Lis",
-  "Gru",
+  "Sty", "Lut", "Mar", "Kwi", "Maj", "Cze",
+  "Lip", "Sie", "Wrz", "Paź", "Lis", "Gru",
 ];
 
 const PIE_COLORS = ["#ff4d6d", "#38bdf8", "#a855f7", "#f59e0b"];
 
-// Dodatkowa baza współrzędnych dla miast spoza słownika geo.ts
 const EXTRA_CITIES: Record<string, [number, number]> = {
   warszawa: [52.2297, 21.0122],
   krakow: [50.0647, 19.945],
@@ -222,6 +84,9 @@ const EXTRA_CITIES: Record<string, [number, number]> = {
   vienna: [48.2082, 16.3738],
   budapeszt: [47.4979, 19.0402],
   budapest: [47.4979, 19.0402],
+  split: [43.5081, 16.4402],
+  singapur: [1.3521, 103.8198],
+  singapore: [1.3521, 103.8198],
   londyn: [51.5072, -0.1276],
   london: [51.5072, -0.1276],
   paryz: [48.8566, 2.3522],
@@ -254,7 +119,6 @@ function resolveCoordsTuple(
   return EXTRA_CITIES[norm] || null;
 }
 
-// Kontener wykresu bez ResizeObserver (brak pętli odświeżania i brak skakania)
 const StableChartBox: React.FC<{
   height?: number;
   children: (width: number) => React.ReactNode;
@@ -300,7 +164,6 @@ export const StartView: React.FC<any> = (props) => {
     ? props.allConcerts
     : [];
 
-  // Stabilizacja referencji tablicy koncertów — chroni przed przeliczaniem przy każdym re-renderze App.tsx
   const concertsSig = `${rawConcerts.length}:${rawConcerts[0]?.id ?? ""}:${
     rawConcerts[rawConcerts.length - 1]?.id ?? ""
   }:${props.activeArtist || props.artistFilter || ""}:${props.hasActiveFilters ? "1" : "0"}`;
@@ -313,10 +176,7 @@ export const StartView: React.FC<any> = (props) => {
   }
   const concerts = stableConcertsRef.current.list;
 
-  const allConcerts: any[] = Array.isArray(props.allConcerts)
-    ? props.allConcerts
-    : concerts;
-
+  const allConcerts: any[] = Array.isArray(props.allConcerts) ? props.allConcerts : concerts;
   const upcoming: any[] = Array.isArray(props.upcomingConcerts)
     ? props.upcomingConcerts
     : Array.isArray(props.upcoming)
@@ -329,8 +189,14 @@ export const StartView: React.FC<any> = (props) => {
     props.cityCoords || props.citiesCache;
 
   const homeCoords: [number, number] = useMemo(() => {
-    if (Array.isArray(props.settings?.hometown_coords) && props.settings.hometown_coords.length === 2) {
-      return [Number(props.settings.hometown_coords[0]), Number(props.settings.hometown_coords[1])];
+    if (
+      Array.isArray(props.settings?.hometown_coords) &&
+      props.settings.hometown_coords.length === 2
+    ) {
+      return [
+        Number(props.settings.hometown_coords[0]),
+        Number(props.settings.hometown_coords[1]),
+      ];
     }
     if (Number(props.profile?.hometown_lat) && Number(props.profile?.hometown_lng)) {
       return [Number(props.profile.hometown_lat), Number(props.profile.hometown_lng)];
@@ -340,11 +206,9 @@ export const StartView: React.FC<any> = (props) => {
 
   const activeArtist = props.activeArtist || props.artistFilter || "";
   const hasActiveFilters = Boolean(props.hasActiveFilters || props.hasActiveFilter || activeArtist);
-  const onSelectArtist =
-    props.onSelectArtist || props.onQuickSearch || props.setArtistFilter;
+  const onSelectArtist = props.onSelectArtist || props.onQuickSearch || props.setArtistFilter;
   const onResetFilters = props.onResetFilters || props.resetFilters;
-  const onOpenWrapped =
-    props.onOpenWrapped || props.setWrappedOpen || props.onShowWrapped;
+  const onOpenWrapped = props.onOpenWrapped || props.setWrappedOpen || props.onShowWrapped;
   const streamingPlatform =
     props.streamingProvider ||
     props.streamingPlatform ||
@@ -380,7 +244,6 @@ export const StartView: React.FC<any> = (props) => {
     return () => window.removeEventListener("festlife:concert-updated", handler);
   }, []);
 
-  // Synchronizacja cache z rodzica tylko raz na faktyczną zmianę kluczy
   const lastSyncedCacheSig = useRef<string>("");
   useEffect(() => {
     if (!parentArtistsCache || typeof parentArtistsCache !== "object") return;
@@ -392,7 +255,6 @@ export const StartView: React.FC<any> = (props) => {
     setLocalCache((prev) => ({ ...prev, ...parentArtistsCache }));
   }, [parentArtistsCache]);
 
-  // Buforowane pobieranie metadanych artystów — zero dziesiątek re-renderów w tle!
   const resolvedBatchSig = useRef<string>("");
   useEffect(() => {
     if (!concerts.length) return;
@@ -424,9 +286,7 @@ export const StartView: React.FC<any> = (props) => {
 
     return () => {
       clearInterval(flushTimer);
-      if (pendingMerged) {
-        setLocalCache(pendingMerged);
-      }
+      if (pendingMerged) setLocalCache(pendingMerged);
     };
   }, [concerts]);
 
@@ -442,13 +302,7 @@ export const StartView: React.FC<any> = (props) => {
 
     if (props.onSaveConcert && concert.id !== undefined && concert.id !== null) {
       const { id, ...rest } = concert;
-      await props.onSaveConcert(
-        {
-          ...rest,
-          podgatunek: nextKind === "festiwal" ? "Festiwal" : "Koncert solowy",
-        },
-        id
-      );
+      await props.onSaveConcert({ ...rest, podgatunek: kindToLabel(nextKind) }, id);
     }
   };
 
@@ -470,7 +324,6 @@ export const StartView: React.FC<any> = (props) => {
       .catch(() => setPlayingArtist(null));
   };
 
-  // Pełne statystyki + kilometry liczone identycznie jak w EventsView (getCityCoords + haversineKm)
   const stats = useMemo(() => {
     const artistCounts = new Map<string, { name: string; count: number; km: number }>();
     const cityCounts = new Map<string, number>();
@@ -480,11 +333,7 @@ export const StartView: React.FC<any> = (props) => {
     const genreCounts = new Map<string, number>();
     const monthCounts = new Array<number>(12).fill(0);
     const ratingCounts = new Map<number, number>([
-      [5, 0],
-      [4, 0],
-      [3, 0],
-      [2, 0],
-      [1, 0],
+      [5, 0], [4, 0], [3, 0], [2, 0], [1, 0],
     ]);
 
     const countedTrips = new Set<string>();
@@ -506,7 +355,6 @@ export const StartView: React.FC<any> = (props) => {
       if (ev) eventSet.add(ev);
       if (yr) yearCounts.set(yr, (yearCounts.get(yr) || 0) + 1);
 
-      // Gatunki muzyczne (z rekordu koncertu + fallback z metadanych artysty)
       const artistMeta = art ? localCache[art.toLowerCase()] : undefined;
       const rawGenres: string[] = [];
       const concertGenreField = c.gatunek || c.genre || c.kategoria || c.styl;
@@ -528,33 +376,25 @@ export const StartView: React.FC<any> = (props) => {
         }
       }
 
-      // Miesiąc z daty YYYY-MM-DD
       const monthMatch = rawDate.match(/^\d{4}-(\d{2})/);
       if (monthMatch) {
         const mIdx = Number(monthMatch[1]) - 1;
         if (mIdx >= 0 && mIdx < 12) monthCounts[mIdx] += 1;
       }
 
-      // Koncert solowy vs Festiwal
-      const kind = detectConcertKind(c, typeOverrides, eventsMeta, allConcerts);
-      if (kind === "festiwal") {
-        festivalCount += 1;
-      } else {
-        soloCount += 1;
-      }
+      const kind = getConcertKind(c, typeOverrides, eventsMeta, allConcerts);
+      if (kind === "festival") festivalCount += 1;
+      else soloCount += 1;
 
       if (rating >= 1 && rating <= 5) {
         ratingCounts.set(rating, (ratingCounts.get(rating) || 0) + 1);
       }
 
-      // Muzyczne kilometry (tam i z powrotem, dokładnie jak w EventsView)
       const coords = resolveCoordsTuple(city, cityCoords);
       let roundTripKm = 0;
       if (coords) {
         const oneWay = haversineKm(homeCoords[0], homeCoords[1], coords[0], coords[1]);
-        if (oneWay > 15) {
-          roundTripKm = Math.round(oneWay * 2);
-        }
+        if (oneWay > 15) roundTripKm = Math.round(oneWay * 2);
       }
 
       const tripKey = `${yr}|${ev}|${city.toLowerCase()}`;
@@ -746,10 +586,7 @@ export const StartView: React.FC<any> = (props) => {
             : "Jeśli Twoje koncerty były przypisane do drugiego konta w Supabase, wyloguj się w zakładce Ja i zaloguj na właściwy adres."}
         </p>
         {allConcerts.length > 0 && onResetFilters && (
-          <button
-            onClick={onResetFilters}
-            className="fl-btn fl-btn-primary mt-4 !text-xs"
-          >
+          <button onClick={onResetFilters} className="fl-btn fl-btn-primary mt-4 !text-xs">
             Wyczyść filtry
           </button>
         )}
@@ -759,7 +596,6 @@ export const StartView: React.FC<any> = (props) => {
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Pasek aktywnego filtra artysty o stałym kolorze */}
       {isFiltered && (
         <div className="fl-surface flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3">
           <div className="min-w-0 text-xs">
@@ -769,22 +605,20 @@ export const StartView: React.FC<any> = (props) => {
             </strong>
           </div>
           {onResetFilters && (
-            <button
-              onClick={onResetFilters}
-              className="fl-btn !px-3 !py-1 !text-xs shrink-0"
-            >
+            <button onClick={onResetFilters} className="fl-btn !px-3 !py-1 !text-xs shrink-0">
               <IconFilterOff size={13} /> Pokaż cały raport
             </button>
           )}
         </div>
       )}
 
-      {/* 1. Hero Card — Numer #1 */}
+      {/* 1. Hero Card — Numer #1 z ziarnistym gradientem Otera */}
       {heroArtist && (
-        <section className="fl-surface relative overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-7">
+        <section className="fl-surface otera-hero relative overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-7">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4 sm:gap-5">
               <button
+                type="button"
                 onClick={() => setDossierArtist(heroArtist.name)}
                 className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] sm:h-28 sm:w-28"
               >
@@ -802,11 +636,12 @@ export const StartView: React.FC<any> = (props) => {
               </button>
 
               <div className="min-w-0">
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-muted)]">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)]/85 px-2.5 py-0.5 text-xs font-medium text-[var(--text-muted)] backdrop-blur-sm">
                   <IconTrophy size={13} className="text-[var(--accent)]" />
                   <span>{isFiltered ? "Wybrany artysta" : "Twój Numer #1 na żywo"}</span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setDossierArtist(heroArtist.name)}
                   className="mt-1.5 block text-left font-display text-2xl font-extrabold tracking-tight hover:underline sm:text-4xl"
                 >
@@ -823,6 +658,7 @@ export const StartView: React.FC<any> = (props) => {
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
+                    type="button"
                     onClick={() => setDossierArtist(heroArtist.name)}
                     className="fl-btn fl-btn-primary !rounded-full !px-3.5 !py-1.5 !text-xs"
                   >
@@ -830,6 +666,7 @@ export const StartView: React.FC<any> = (props) => {
                   </button>
                   {heroMeta?.preview_url && (
                     <button
+                      type="button"
                       onClick={(e) => togglePreview(heroArtist.name, heroMeta.preview_url, e)}
                       className="fl-btn !rounded-full !px-3 !py-1.5 !text-xs"
                     >
@@ -850,8 +687,9 @@ export const StartView: React.FC<any> = (props) => {
 
             {onOpenWrapped && (
               <button
+                type="button"
                 onClick={onOpenWrapped}
-                className="self-start rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] px-4 py-3 text-left hover:opacity-90 sm:self-center"
+                className="self-start rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)]/85 px-4 py-3 text-left backdrop-blur-sm hover:opacity-90 sm:self-center"
               >
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                   <IconSparkles size={15} /> Wrapped Studio 9:16
@@ -887,7 +725,9 @@ export const StartView: React.FC<any> = (props) => {
           <div className="text-xs text-[var(--text-muted)]">Miasta / Kraje</div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.uniqueCities}{" "}
-            <span className="text-base font-normal text-[var(--text-muted)]">/ {stats.uniqueCountries}</span>
+            <span className="text-base font-normal text-[var(--text-muted)]">
+              / {stats.uniqueCountries}
+            </span>
           </div>
         </div>
         <div className="fl-surface col-span-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:col-span-1">
@@ -921,7 +761,9 @@ export const StartView: React.FC<any> = (props) => {
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-display text-lg font-bold">Twoi Top Artyści</h2>
-          <span className="text-xs text-[var(--text-muted)]">Kliknij kartę, aby otworzyć profil i zdjęcia</span>
+          <span className="text-xs text-[var(--text-muted)]">
+            Kliknij kartę, aby otworzyć profil i zdjęcia
+          </span>
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -960,6 +802,7 @@ export const StartView: React.FC<any> = (props) => {
 
                   {meta?.preview_url && (
                     <button
+                      type="button"
                       onClick={(e) => togglePreview(item.name, meta.preview_url, e)}
                       aria-label={`Odsłuchaj ${item.name}`}
                       className="absolute bottom-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-md"
@@ -995,6 +838,7 @@ export const StartView: React.FC<any> = (props) => {
                     {timeMachineConcert.isAnniversary ? "Rocznica koncertowa!" : "Wehikuł czasu"}
                   </span>
                   <button
+                    type="button"
                     onClick={() => setMemorySeed((s) => s + 1)}
                     className="fl-btn !rounded-full !px-2.5 !py-1 !text-[11px]"
                   >
@@ -1003,6 +847,7 @@ export const StartView: React.FC<any> = (props) => {
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => setDossierArtist(timeMachineConcert.concert.artysta)}
                   className="mt-3 block text-left font-display text-xl font-bold hover:underline"
                 >
@@ -1019,6 +864,7 @@ export const StartView: React.FC<any> = (props) => {
                   Data: {timeMachineConcert.concert.data || timeMachineConcert.concert.rok}
                 </span>
                 <button
+                  type="button"
                   onClick={() => setDossierArtist(timeMachineConcert.concert.artysta)}
                   className="font-semibold text-[var(--accent)]"
                 >
@@ -1032,10 +878,10 @@ export const StartView: React.FC<any> = (props) => {
             <div className="fl-surface flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
               <div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[var(--accent)]">
-                    Sprawdź swoją pamięć
+                  <span className="font-semibold text-[var(--accent)]">Sprawdź swoją pamięć</span>
+                  <span className="tabular-nums text-[var(--text-muted)]">
+                    Wynik: {quizScore} pkt
                   </span>
-                  <span className="tabular-nums text-[var(--text-muted)]">Wynik: {quizScore} pkt</span>
                 </div>
 
                 <h3 className="mt-2.5 font-display text-base font-bold leading-snug">
@@ -1060,6 +906,7 @@ export const StartView: React.FC<any> = (props) => {
                     return (
                       <button
                         key={opt}
+                        type="button"
                         disabled={Boolean(selectedAnswer)}
                         onClick={() => {
                           setSelectedAnswer(opt);
@@ -1081,6 +928,7 @@ export const StartView: React.FC<any> = (props) => {
               {selectedAnswer && (
                 <div className="mt-3 flex justify-end">
                   <button
+                    type="button"
                     onClick={() => {
                       setSelectedAnswer(null);
                       setQuizIndex((i) => i + 1);
@@ -1165,11 +1013,13 @@ export const StartView: React.FC<any> = (props) => {
         </div>
       </section>
 
-      {/* 8. Pełny zestaw wykresów (6 wykresów, bez skakania) */}
+      {/* 8. Pełny zestaw wykresów */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-lg font-bold">Analityka koncertowa</h2>
-          <span className="text-xs text-[var(--text-muted)]">Wszystkie Twoje statystyki na jednym ekranie</span>
+          <span className="text-xs text-[var(--text-muted)]">
+            Wszystkie Twoje statystyki na jednym ekranie
+          </span>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1177,15 +1027,14 @@ export const StartView: React.FC<any> = (props) => {
           <div className="fl-surface min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="mb-1 flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display text-sm font-bold">
-                  Koncerty solowe vs Festiwale
-                </h3>
+                <h3 className="font-display text-sm font-bold">Koncerty solowe vs Festiwale</h3>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   Stosunek koncertów dedykowanych jednemu artyście do występów festiwalowych (
                   <strong className="text-[var(--text)]">{stats.soloToFestRatio} : 1</strong>)
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setTypeEditorOpen((v) => !v)}
                 className="fl-btn !rounded-full !px-2.5 !py-1 !text-[11px] shrink-0"
               >
@@ -1257,7 +1106,9 @@ export const StartView: React.FC<any> = (props) => {
                           {entry.value} ({pct}%)
                         </span>
                       </div>
-                      <div className="mt-0.5 pl-4 text-[11px] text-[var(--text-muted)]">{entry.sub}</div>
+                      <div className="mt-0.5 pl-4 text-[11px] text-[var(--text-muted)]">
+                        {entry.sub}
+                      </div>
                     </div>
                   );
                 })}
@@ -1275,7 +1126,7 @@ export const StartView: React.FC<any> = (props) => {
                 />
                 <div className="mt-2 max-h-52 space-y-1.5 overflow-y-auto pr-1">
                   {filteredConcertsForEditor.map((c, idx) => {
-                    const kind = detectConcertKind(c, typeOverrides, eventsMeta, allConcerts);
+                    const kind = getConcertKind(c, typeOverrides, eventsMeta, allConcerts);
                     return (
                       <div
                         key={c.id ?? idx}
@@ -1287,28 +1138,11 @@ export const StartView: React.FC<any> = (props) => {
                             {c.event || c.miejsce || c.miasto} · {c.data || c.rok}
                           </div>
                         </div>
-                        <div className="flex shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] p-0.5 text-[11px]">
-                          <button
-                            onClick={() => handleToggleConcertKind(c, "solowy")}
-                            className={`rounded-md px-2 py-0.5 font-semibold ${
-                              kind === "solowy"
-                                ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                                : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                            }`}
-                          >
-                            Solowy
-                          </button>
-                          <button
-                            onClick={() => handleToggleConcertKind(c, "festiwal")}
-                            className={`rounded-md px-2 py-0.5 font-semibold ${
-                              kind === "festiwal"
-                                ? "bg-[#38bdf8] text-slate-950"
-                                : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                            }`}
-                          >
-                            Festiwal
-                          </button>
-                        </div>
+                        <KindToggle
+                          variant="compact"
+                          value={kind}
+                          onChange={(next) => handleToggleConcertKind(c, next)}
+                        />
                       </div>
                     );
                   })}
@@ -1456,7 +1290,6 @@ export const StartView: React.FC<any> = (props) => {
         </div>
       </section>
 
-      {/* Karta Artysty z edycją koncertów i dodawaniem zdjęć wydarzeń */}
       <ArtistDossierSheet
         artistName={dossierArtist}
         onClose={() => setDossierArtist(null)}

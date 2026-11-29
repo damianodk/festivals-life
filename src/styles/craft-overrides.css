@@ -26,17 +26,59 @@ body {
   contain: layout style;
 }
 
+/* Ziarnisty mesh-gradient inspirowany grafiką Otera (kobalt, liliowy róż, koral, fiolet + film grain) */
+.otera-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.otera-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(62% 85% at 88% 15%, rgba(22, 82, 240, 0.55) 0%, transparent 65%),
+    radial-gradient(55% 75% at 52% 28%, rgba(244, 151, 255, 0.42) 0%, transparent 64%),
+    radial-gradient(50% 70% at 14% 92%, rgba(255, 118, 64, 0.5) 0%, transparent 65%),
+    radial-gradient(48% 65% at 32% 85%, rgba(147, 51, 234, 0.48) 0%, transparent 68%);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.otera-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.22'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Subtelniejsza wersja dla jasnych motywów (BitterSweet Cream / Volcano Black) */
+[data-theme="cream"] .otera-hero::before,
+[data-theme="volcano"] .otera-hero::before {
+  opacity: 0.24;
+}
+
 /* Spójne kadrowanie portretów artystów */
 .artist-portrait {
   object-fit: cover;
   object-position: center 20%;
 }
 
-/* Zapobieganie skokom SVG wewnątrz wykresów Recharts */
+/* Stabilizacja kontenerów wykresów Recharts */
 .recharts-wrapper,
 .recharts-surface {
   overflow: visible;
   user-select: none;
+}
+
+.recharts-responsive-container {
+  min-height: 220px;
 }
 
 @media (prefers-reduced-motion: reduce) {

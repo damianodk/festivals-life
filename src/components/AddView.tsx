@@ -2,6 +2,14 @@ import React, { useEffect, useMemo, useState } from "react";
 import { IconEdit, IconExternalLink, IconMusic, IconSparkles, IconTrash } from "@tabler/icons-react";
 import type { ArtistMeta, Concert, EventMeta, UpcomingConcert } from "../types";
 import { setlistSearchUrl } from "../lib/geo";
+import {
+  type ConcertKind,
+  detectEventKindFromName,
+  getConcertKind,
+  kindToLabel,
+  saveConcertKindLocal,
+} from "../lib/concertKind";
+import { KindToggle, SegmentedControl } from "./ui/SmoothControls";
 
 interface AddViewProps {
   subTab: "concert" | "upcoming" | "database";
@@ -24,74 +32,46 @@ interface AddViewProps {
   ) => Promise<void>;
 }
 
-export type ConcertKind = "solo" | "festival";
-
 const DAYS_PL = ["niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"];
 
-const FESTIVAL_KEYWORDS_RE =
-  /festi[wv]al|open['’]?er|m[eę]skie\s*granie|pol['’]?and['’]?rock|woodstock|audioriver|orange\s*warsaw|tauron|colours\s*of\s*ostrava|sziget|primavera|coachella|glastonbury|rock\s*am\s*ring|nos\s*alive|roskilde|tomorrowland|sunrise|clout|bitter\s?sweet|salt\s*wave|next\s*fest|great\s*september|soundrive|up\s*to\s*date|inside\s*seaside|mystic|jarocin|off\s+/i;
-
-export function detectEventKindFromName(
-  eventName: string,
-  eventsMeta?: Record<string, EventMeta>,
-  rok?: string | number | null
-): ConcertKind {
-  const ev = eventName.trim();
-  if (!ev) return "solo";
-  if (FESTIVAL_KEYWORDS_RE.test(ev)) return "festival";
-  if (eventsMeta) {
-    const lower = ev.toLowerCase();
-    const yr = rok ? String(rok).trim() : "";
-    const exactKey = yr ? Object.keys(eventsMeta).find((k) => k.toLowerCase() === `${lower}|${yr}`) : undefined;
-    if (exactKey && (eventsMeta[exactKey]?.lineup?.length || 0) > 1) return "festival";
-    const anyMatch = Object.keys(eventsMeta).some(
-      (k) => k.toLowerCase().startsWith(`${lower}|`) && (eventsMeta[k]?.lineup?.length || 0) > 1
-    );
-    if (anyMatch) return "festival";
-  }
-  return "solo";
-}
-
-export function getConcertKind(
-  c: Concert,
-  eventsMeta?: Record<string, EventMeta>,
-  allConcerts?: Concert[]
-): ConcertKind {
-  const explicit = ((c as unknown as { rodzaj?: string }).rodzaj || c.podgatunek || "").trim().toLowerCase();
-  if (explicit === "festival" || explicit === "festiwal") return "festival";
-  if (explicit === "solo" || explicit === "koncert solowy" || explicit === "solowy") return "solo";
-
-  const ev = (c.event || "").trim();
-  if (!ev || /^koncert(\s+solowy)?$/i.test(ev)) return "solo";
-  if (detectEventKindFromName(ev, eventsMeta, c.rok) === "festival") return "festival";
-
-  if (allConcerts && allConcerts.length > 0) {
-    const sameEventArtists = new Set(
-      allConcerts
-        .filter(
-          (other) =>
-            (other.event || "").trim().toLowerCase() === ev.toLowerCase() &&
-            String(other.rok || "") === String(c.rok || "")
-        )
-        .map((other) => other.artysta.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    if (sameEventArtists.size > 1) return "festival";
-  }
-
-  return "solo";
-}
-
 const emptyConcertForm = {
-  event: "", rok: "", artysta: "", data: "", dzien: "", godzina: "", scena: "",
-  miejsce: "", miasto: "", district: "", kraj: "Polska", gatunek: "", podgatunek: "",
-  kto: "Razem", z_kim: "", ocena: 0, cena: "", uwagi: ""
+  event: "",
+  rok: "",
+  artysta: "",
+  data: "",
+  dzien: "",
+  godzina: "",
+  scena: "",
+  miejsce: "",
+  miasto: "",
+  district: "",
+  kraj: "Polska",
+  gatunek: "",
+  podgatunek: "",
+  kto: "Razem",
+  z_kim: "",
+  ocena: 0,
+  cena: "",
+  uwagi: "",
 };
 
 const emptyUpcomingForm = {
-  artysta: "", event: "", data: "", godzina: "", rok: "", dzien: "",
-  miasto: "", kraj: "Polska", miejsce: "", gatunek: "", z_kim: "",
-  status_biletu: "Kupiony", cena: "", hotel: "", transport: "", uwagi: ""
+  artysta: "",
+  event: "",
+  data: "",
+  godzina: "",
+  rok: "",
+  dzien: "",
+  miasto: "",
+  kraj: "Polska",
+  miejsce: "",
+  gatunek: "",
+  z_kim: "",
+  status_biletu: "Kupiony",
+  cena: "",
+  hotel: "",
+  transport: "",
+  uwagi: "",
 };
 
 export const AddView: React.FC<AddViewProps> = ({
@@ -107,7 +87,7 @@ export const AddView: React.FC<AddViewProps> = ({
   onSaveConcert,
   onDeleteConcert,
   onEditConcert,
-  onSaveUpcoming
+  onSaveUpcoming,
 }) => {
   const [form, setForm] = useState(emptyConcertForm);
   const [concertKind, setConcertKind] = useState<ConcertKind>("solo");
@@ -124,7 +104,7 @@ export const AddView: React.FC<AddViewProps> = ({
 
   useEffect(() => {
     if (editingConcert) {
-      const detected = getConcertKind(editingConcert, eventsMeta, allConcerts);
+      const detected = getConcertKind(editingConcert, undefined, eventsMeta, allConcerts);
       setConcertKind(detected);
       setKindTouched(true);
       setForm({
@@ -145,7 +125,7 @@ export const AddView: React.FC<AddViewProps> = ({
         z_kim: editingConcert.z_kim || "",
         ocena: editingConcert.ocena || 0,
         cena: editingConcert.cena != null ? String(editingConcert.cena) : "",
-        uwagi: editingConcert.uwagi || ""
+        uwagi: editingConcert.uwagi || "",
       });
     } else if (prefillConcert) {
       const evName = prefillConcert.event || "";
@@ -162,7 +142,7 @@ export const AddView: React.FC<AddViewProps> = ({
         miejsce: prefillConcert.miejsce || "",
         miasto: prefillConcert.miasto || "",
         kraj: prefillConcert.kraj || "Polska",
-        z_kim: prefillConcert.z_kim || ""
+        z_kim: prefillConcert.z_kim || "",
       });
     }
   }, [editingConcert, prefillConcert, eventsMeta, allConcerts]);
@@ -220,36 +200,36 @@ export const AddView: React.FC<AddViewProps> = ({
 
   const submitConcert = async (e: React.FormEvent) => {
     e.preventDefault();
-    const kindLabel = concertKind === "festival" ? "Festiwal" : "Koncert solowy";
+    const kindLabel = kindToLabel(concertKind);
     const resolvedEvent =
       form.event.trim() ||
       (concertKind === "solo" && form.artysta.trim()
         ? `Koncert: ${form.artysta.trim()}`
         : kindLabel);
 
-    await onSaveConcert(
-      {
-        rok: parseInt(form.rok, 10) || null,
-        event: resolvedEvent,
-        artysta: form.artysta.trim(),
-        data: form.data || null,
-        dzien: form.dzien.trim(),
-        godzina: form.godzina.trim(),
-        scena: concertKind === "festival" ? form.scena.trim() : form.scena.trim(),
-        miejsce: form.miejsce.trim(),
-        miasto: form.miasto.trim(),
-        district: form.district.trim(),
-        kraj: form.kraj.trim(),
-        gatunek: form.gatunek.trim(),
-        podgatunek: kindLabel,
-        kto: form.kto.trim(),
-        z_kim: form.z_kim.trim(),
-        ocena: Number(form.ocena) || 0,
-        cena: form.cena !== "" ? Number(form.cena) : null,
-        uwagi: form.uwagi.trim()
-      },
-      editingConcert?.id
-    );
+    const payload: Omit<Concert, "id"> = {
+      rok: parseInt(form.rok, 10) || null,
+      event: resolvedEvent,
+      artysta: form.artysta.trim(),
+      data: form.data || null,
+      dzien: form.dzien.trim(),
+      godzina: form.godzina.trim(),
+      scena: form.scena.trim(),
+      miejsce: form.miejsce.trim(),
+      miasto: form.miasto.trim(),
+      district: form.district.trim(),
+      kraj: form.kraj.trim(),
+      gatunek: form.gatunek.trim(),
+      podgatunek: kindLabel,
+      kto: form.kto.trim(),
+      z_kim: form.z_kim.trim(),
+      ocena: Number(form.ocena) || 0,
+      cena: form.cena !== "" ? Number(form.cena) : null,
+      uwagi: form.uwagi.trim(),
+    };
+
+    saveConcertKindLocal({ ...payload, id: editingConcert?.id }, concertKind);
+    await onSaveConcert(payload, editingConcert?.id);
     setForm(emptyConcertForm);
     setConcertKind("solo");
     setKindTouched(false);
@@ -280,7 +260,7 @@ export const AddView: React.FC<AddViewProps> = ({
         status_biletu: upForm.status_biletu,
         cena: upForm.cena !== "" ? Number(upForm.cena) : null,
         ticket_file_path: "",
-        uwagi: upForm.uwagi.trim()
+        uwagi: upForm.uwagi.trim(),
       },
       ticketFile,
       upForm.hotel.trim(),
@@ -296,10 +276,11 @@ export const AddView: React.FC<AddViewProps> = ({
     if (savingKindId === c.id) return;
     setSavingKindId(c.id);
     try {
-      const current = getConcertKind(c, eventsMeta, allConcerts);
-      const nextLabel = current === "festival" ? "Koncert solowy" : "Festiwal";
+      const current = getConcertKind(c, undefined, eventsMeta, allConcerts);
+      const nextKind: ConcertKind = current === "festival" ? "solo" : "festival";
+      saveConcertKindLocal(c, nextKind);
       const { id, ...rest } = c;
-      await onSaveConcert({ ...rest, podgatunek: nextLabel }, id);
+      await onSaveConcert({ ...rest, podgatunek: kindToLabel(nextKind) }, id);
     } finally {
       setSavingKindId(null);
     }
@@ -308,8 +289,8 @@ export const AddView: React.FC<AddViewProps> = ({
   const sortedDb = useMemo(() => {
     return [...filteredConcerts].sort((a, b) => {
       if (sortCol === "rodzaj") {
-        const ka = getConcertKind(a, eventsMeta, allConcerts);
-        const kb = getConcertKind(b, eventsMeta, allConcerts);
+        const ka = getConcertKind(a, undefined, eventsMeta, allConcerts);
+        const kb = getConcertKind(b, undefined, eventsMeta, allConcerts);
         return sortAsc ? ka.localeCompare(kb, "pl") : kb.localeCompare(ka, "pl");
       }
       const va = String(a[sortCol] || "").toLowerCase();
@@ -330,25 +311,23 @@ export const AddView: React.FC<AddViewProps> = ({
     [...new Set(allConcerts.map((c) => String(c[field] || "")).filter(Boolean))].sort();
 
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
-      <div className="mb-5 flex flex-wrap gap-2 border-b border-[var(--border)] pb-3.5">
-        {[
-          { id: "concert", lbl: editingConcert ? `Edycja: ${editingConcert.artysta}` : "Dodaj koncert" },
-          { id: "upcoming", lbl: "Nadchodzący & Travel Wallet" },
-          { id: "database", lbl: `Pełna baza (${filteredConcerts.length})` }
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => onSubTabChange(t.id as "concert" | "upcoming" | "database")}
-            className={`fl-btn !text-xs ${subTab === t.id ? "fl-btn-primary" : ""}`}
-          >
-            {t.lbl}
-          </button>
-        ))}
+    <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
+      <div className="mb-5 border-b border-[var(--border)] pb-3.5">
+        <SegmentedControl
+          layoutGroup="add-subtabs"
+          value={subTab}
+          onChange={onSubTabChange}
+          options={[
+            {
+              id: "concert",
+              label: editingConcert ? `Edycja: ${editingConcert.artysta}` : "Dodaj koncert",
+            },
+            { id: "upcoming", label: "Nadchodzący & Travel Wallet" },
+            { id: "database", label: `Pełna baza (${filteredConcerts.length})` },
+          ]}
+        />
       </div>
 
-      {/* DATALISTS */}
       <datalist id="dlArtysta">{uniqueVals("artysta").map((v) => <option key={v} value={v} />)}</datalist>
       <datalist id="dlEvent">{uniqueVals("event").map((v) => <option key={v} value={v} />)}</datalist>
       <datalist id="dlMiasto">{uniqueVals("miasto").map((v) => <option key={v} value={v} />)}</datalist>
@@ -358,10 +337,9 @@ export const AddView: React.FC<AddViewProps> = ({
 
       {subTab === "concert" && (
         <form onSubmit={submitConcert} className="space-y-4">
-          {/* Przełącznik Koncert solowy vs Festiwal */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <span className="text-xs font-semibold text-[var(--text-muted)]">
                 Rodzaj wydarzenia
               </span>
               {form.event.trim() && suggestedConcertKind !== concertKind && (
@@ -374,59 +352,24 @@ export const AddView: React.FC<AddViewProps> = ({
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
                 >
                   <IconSparkles size={12} />
-                  Podpowiedź: zmień na {suggestedConcertKind === "festival" ? "Festiwal" : "Koncert solowy"}
+                  Podpowiedź: {kindToLabel(suggestedConcertKind)}
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setConcertKind("solo");
-                  setKindTouched(true);
-                }}
-                className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
-                  concertKind === "solo"
-                    ? "border-[var(--accent)] bg-[var(--surface)] shadow-sm"
-                    : "border-[var(--border)] bg-transparent opacity-75 hover:opacity-100"
-                }`}
-              >
-                <IconMusic size={16} className="mt-0.5 flex-shrink-0 text-[var(--accent)]" />
-                <div>
-                  <div className="text-xs font-bold text-[var(--text)]">Koncert solowy</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    Dedykowany jednemu artyście (klub, hala, trasa)
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setConcertKind("festival");
-                  setKindTouched(true);
-                }}
-                className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
-                  concertKind === "festival"
-                    ? "border-[var(--accent)] bg-[var(--surface)] shadow-sm"
-                    : "border-[var(--border)] bg-transparent opacity-75 hover:opacity-100"
-                }`}
-              >
-                <IconSparkles size={16} className="mt-0.5 flex-shrink-0 text-[var(--accent)]" />
-                <div>
-                  <div className="text-xs font-bold text-[var(--text)]">Festiwal</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    Występ w ramach festiwalu / multi-artystycznego eventu
-                  </div>
-                </div>
-              </button>
-            </div>
+            <KindToggle
+              variant="cards"
+              value={concertKind}
+              onChange={(next) => {
+                setConcertKind(next);
+                setKindTouched(true);
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                {concertKind === "festival" ? "Nazwa festiwalu *" : "Nazwa trasy / wydarzenia (opcjonalnie)"}
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                {concertKind === "festival" ? "Nazwa festiwalu *" : "Nazwa trasy / wydarzenia"}
               </label>
               <input
                 required={concertKind === "festival"}
@@ -437,12 +380,12 @@ export const AddView: React.FC<AddViewProps> = ({
                 placeholder={
                   concertKind === "festival"
                     ? "np. Open’er Festival"
-                    : "np. 1-800-OŚWIECENIE Tour (zostaw puste dla zwykłego koncertu)"
+                    : "np. 1-800-OŚWIECENIE Tour (opcjonalnie)"
                 }
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Rok (auto)
               </label>
               <input
@@ -458,7 +401,7 @@ export const AddView: React.FC<AddViewProps> = ({
 
             {lineupSuggestions.length > 0 && (
               <div className="sm:col-span-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                <div className="mb-2 flex justify-between font-mono text-[10px] font-bold uppercase text-[var(--accent)]">
+                <div className="mb-2 flex justify-between font-mono text-[11px] font-semibold text-[var(--accent)]">
                   <span>Wybierz z line-upu</span>
                   <span>{lineupSuggestions.length} artystów</span>
                 </div>
@@ -481,7 +424,7 @@ export const AddView: React.FC<AddViewProps> = ({
             )}
 
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Artysta *
               </label>
               <input
@@ -495,7 +438,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Data *
               </label>
               <input
@@ -509,13 +452,13 @@ export const AddView: React.FC<AddViewProps> = ({
                     ...form,
                     data: e.target.value,
                     rok: ad.rok || form.rok,
-                    dzien: ad.dzien || form.dzien
+                    dzien: ad.dzien || form.dzien,
                   });
                 }}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Dzień tygodnia
               </label>
               <input
@@ -526,7 +469,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Godzina
               </label>
               <input
@@ -537,7 +480,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Scena
               </label>
               <input
@@ -548,7 +491,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Miejsce / Klub
               </label>
               <input
@@ -559,7 +502,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Miasto *
               </label>
               <input
@@ -572,7 +515,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Kraj *
               </label>
               <input
@@ -584,8 +527,8 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Gatunek (auto ze Spotify)
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                Gatunek
               </label>
               <input
                 list="dlGatunek"
@@ -596,7 +539,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Z kim?
               </label>
               <input
@@ -608,7 +551,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Ocena
               </label>
               <select
@@ -625,7 +568,7 @@ export const AddView: React.FC<AddViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Cena biletu (PLN)
               </label>
               <input
@@ -638,7 +581,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Uwagi
               </label>
               <input
@@ -649,6 +592,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
           </div>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -671,10 +615,9 @@ export const AddView: React.FC<AddViewProps> = ({
 
       {subTab === "upcoming" && (
         <form onSubmit={submitUpcoming} className="space-y-4">
-          {/* Przełącznik Koncert solowy vs Festiwal */}
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <span className="text-xs font-semibold text-[var(--text-muted)]">
                 Rodzaj nadchodzącego wyjazdu
               </span>
               {upForm.event.trim() && suggestedUpcomingKind !== upKind && (
@@ -687,47 +630,23 @@ export const AddView: React.FC<AddViewProps> = ({
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
                 >
                   <IconSparkles size={12} />
-                  Podpowiedź: {suggestedUpcomingKind === "festival" ? "Festiwal" : "Koncert solowy"}
+                  Podpowiedź: {kindToLabel(suggestedUpcomingKind)}
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUpKind("solo");
-                  setUpKindTouched(true);
-                }}
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
-                  upKind === "solo"
-                    ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--text)]"
-                    : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                <IconMusic size={15} className="text-[var(--accent)]" />
-                Koncert solowy
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUpKind("festival");
-                  setUpKindTouched(true);
-                }}
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
-                  upKind === "festival"
-                    ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--text)]"
-                    : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                <IconSparkles size={15} className="text-[var(--accent)]" />
-                Festiwal
-              </button>
-            </div>
+            <KindToggle
+              variant="cards"
+              value={upKind}
+              onChange={(next) => {
+                setUpKind(next);
+                setUpKindTouched(true);
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Artysta *
               </label>
               <input
@@ -740,8 +659,8 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                {upKind === "festival" ? "Nazwa festiwalu *" : "Event / Trasa (opcjonalnie)"}
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                {upKind === "festival" ? "Nazwa festiwalu *" : "Event / Trasa"}
               </label>
               <input
                 required={upKind === "festival"}
@@ -753,7 +672,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Data *
               </label>
               <input
@@ -767,13 +686,13 @@ export const AddView: React.FC<AddViewProps> = ({
                     ...upForm,
                     data: e.target.value,
                     rok: ad.rok || upForm.rok,
-                    dzien: ad.dzien || upForm.dzien
+                    dzien: ad.dzien || upForm.dzien,
                   });
                 }}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Godzina
               </label>
               <input
@@ -784,7 +703,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Miasto *
               </label>
               <input
@@ -797,7 +716,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Kraj *
               </label>
               <input
@@ -809,7 +728,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Status biletu
               </label>
               <select
@@ -823,7 +742,7 @@ export const AddView: React.FC<AddViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Cena biletu (PLN)
               </label>
               <input
@@ -835,7 +754,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Plik biletu (PDF / QR)
               </label>
               <input
@@ -846,7 +765,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Nocleg / Hotel
               </label>
               <input
@@ -857,7 +776,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Dojazd / Lot / Nr rezerwacji
               </label>
               <input
@@ -868,7 +787,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Z kim?
               </label>
               <input
@@ -879,7 +798,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
                 Lista pakowania & Uwagi
               </label>
               <input
@@ -890,6 +809,7 @@ export const AddView: React.FC<AddViewProps> = ({
               />
             </div>
           </div>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -914,7 +834,7 @@ export const AddView: React.FC<AddViewProps> = ({
         <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
           <table className="w-full border-collapse text-xs">
             <thead>
-              <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+              <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left text-[11px] font-semibold text-[var(--text-muted)]">
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("data")}>Data ↕</th>
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("artysta")}>Artysta ↕</th>
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("rodzaj")}>Rodzaj ↕</th>
@@ -927,7 +847,7 @@ export const AddView: React.FC<AddViewProps> = ({
             </thead>
             <tbody>
               {sortedDb.map((c) => {
-                const kind = getConcertKind(c, eventsMeta, allConcerts);
+                const kind = getConcertKind(c, undefined, eventsMeta, allConcerts);
                 const isFest = kind === "festival";
                 return (
                   <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]">
@@ -939,7 +859,7 @@ export const AddView: React.FC<AddViewProps> = ({
                         disabled={savingKindId === c.id}
                         onClick={() => handleToggleRowKind(c)}
                         title="Kliknij, aby przełączyć Solowy / Festiwal"
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
                           isFest
                             ? "border-[var(--accent)] bg-[var(--surface-2)] text-[var(--accent)]"
                             : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]"

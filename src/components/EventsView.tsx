@@ -9,11 +9,18 @@ import {
   IconPlus,
   IconAlertTriangle,
   IconMusic,
-  IconSparkles
+  IconSparkles,
 } from "@tabler/icons-react";
 import type { ClashSlot, Concert, EventMeta, TripExpense, UserSettings } from "../types";
 import { getCityCoords, haversineKm, setlistSearchUrl, topEntry } from "../lib/geo";
+import {
+  type ConcertKind,
+  getConcertKind,
+  kindToLabel,
+  saveConcertKindLocal,
+} from "../lib/concertKind";
 import { BottomSheet } from "./ui/BottomSheet";
+import { SegmentedControl } from "./ui/SmoothControls";
 
 interface EventsViewProps {
   allConcerts: Concert[];
@@ -39,46 +46,6 @@ interface EventsViewProps {
   onFilterByCrew: (crew: string) => void;
   onAddClashSlot: (slot: ClashSlot) => void;
   onDeleteClashSlot: (idx: number) => void;
-}
-
-type ConcertKind = "solo" | "festival";
-
-const FESTIVAL_KEYWORDS_RE =
-  /festi[wv]al|open['’]?er|m[eę]skie\s*granie|pol['’]?and['’]?rock|woodstock|audioriver|orange\s*warsaw|tauron|colours\s*of\s*ostrava|sziget|primavera|coachella|glastonbury|rock\s*am\s*ring|nos\s*alive|roskilde|tomorrowland|sunrise|clout|bitter\s?sweet|salt\s*wave|next\s*fest|great\s*september|soundrive|up\s*to\s*date|inside\s*seaside|mystic|jarocin|off\s+/i;
-
-function getConcertKind(
-  c: Concert,
-  eventsMeta?: Record<string, EventMeta>,
-  allConcerts?: Concert[]
-): ConcertKind {
-  const explicit = ((c as unknown as { rodzaj?: string }).rodzaj || c.podgatunek || "").trim().toLowerCase();
-  if (explicit === "festival" || explicit === "festiwal") return "festival";
-  if (explicit === "solo" || explicit === "koncert solowy" || explicit === "solowy") return "solo";
-
-  const ev = (c.event || "").trim();
-  if (!ev || /^koncert(\s+solowy)?$/i.test(ev)) return "solo";
-  if (FESTIVAL_KEYWORDS_RE.test(ev)) return "festival";
-
-  if (eventsMeta) {
-    const key = `${ev}|${c.rok || "?"}`;
-    if ((eventsMeta[key]?.lineup?.length || 0) > 1) return "festival";
-  }
-
-  if (allConcerts && allConcerts.length > 0) {
-    const sameEventArtists = new Set(
-      allConcerts
-        .filter(
-          (other) =>
-            (other.event || "").trim().toLowerCase() === ev.toLowerCase() &&
-            String(other.rok || "") === String(c.rok || "")
-        )
-        .map((other) => other.artysta.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    if (sameEventArtists.size > 1) return "festival";
-  }
-
-  return "solo";
 }
 
 function timeToMins(t: string): number | null {
@@ -109,7 +76,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onDeleteConcert,
   onFilterByCrew,
   onAddClashSlot,
-  onDeleteClashSlot
+  onDeleteClashSlot,
 }) => {
   const [subTab, setSubTab] = useState<"cards" | "concerts" | "crew" | "clash">("cards");
   const [expandedLineups, setExpandedLineups] = useState<Set<string>>(new Set());
@@ -159,7 +126,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
     > = {};
     filteredConcerts.forEach((c) => {
       const key = `${c.event || "Koncert"}|${c.rok || "?"}`;
-      const cKind = getConcertKind(c, eventsMeta, allConcerts);
+      const cKind = getConcertKind(c, undefined, eventsMeta, allConcerts);
       if (!map[key]) {
         map[key] = {
           key,
@@ -172,7 +139,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           crews: new Set(),
           artists: [],
           sample: c,
-          kind: cKind
+          kind: cKind,
         };
       } else if (cKind === "festival") {
         map[key].kind = "festival";
@@ -187,12 +154,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
     const home = settings.hometown_coords || [52.4064, 16.9252];
     const crews: Record<
       string,
-      { name: string; count: number; events: Set<string>; genres: Record<string, number>; trips: Set<string>; km: number }
+      {
+        name: string;
+        count: number;
+        events: Set<string>;
+        genres: Record<string, number>;
+        trips: Set<string>;
+        km: number;
+      }
     > = {};
     allConcerts.forEach((c) => {
       const name = (c.z_kim || "").trim();
       if (!name) return;
-      if (!crews[name]) crews[name] = { name, count: 0, events: new Set(), genres: {}, trips: new Set(), km: 0 };
+      if (!crews[name]) {
+        crews[name] = { name, count: 0, events: new Set(), genres: {}, trips: new Set(), km: 0 };
+      }
       crews[name].count++;
       crews[name].events.add(`${c.event || "Koncert"}|${c.rok || "?"}`);
       if (c.gatunek) crews[name].genres[c.gatunek] = (crews[name].genres[c.gatunek] || 0) + 1;
@@ -208,7 +184,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
   }, [allConcerts, settings.hometown_coords, cityCoords]);
 
   const clashAnalysis = useMemo(() => {
-    const items = clashSlots.map((s, idx) => ({ ...s, idx, sMin: timeToMins(s.start), eMin: timeToMins(s.end) }));
+    const items = clashSlots.map((s, idx) => ({
+      ...s,
+      idx,
+      sMin: timeToMins(s.start),
+      eMin: timeToMins(s.end),
+    }));
     const conflicts = new Set<number>();
     for (let i = 0; i < items.length; i++) {
       for (let j = i + 1; j < items.length; j++) {
@@ -240,14 +221,24 @@ export const EventsView: React.FC<EventsViewProps> = ({
     if (!onSaveConcert || savingKindId === c.id) return;
     setSavingKindId(c.id);
     try {
-      const current = getConcertKind(c, eventsMeta, allConcerts);
-      const nextLabel = current === "festival" ? "Koncert solowy" : "Festiwal";
+      const current = getConcertKind(c, undefined, eventsMeta, allConcerts);
+      const nextKind: ConcertKind = current === "festival" ? "solo" : "festival";
+      saveConcertKindLocal(c, nextKind);
       const { id, ...rest } = c;
-      await onSaveConcert({ ...rest, podgatunek: nextLabel }, id);
+      await onSaveConcert({ ...rest, podgatunek: kindToLabel(nextKind) }, id);
     } finally {
       setSavingKindId(null);
     }
   };
+
+  const tabOptions: { id: "cards" | "concerts" | "crew" | "clash"; label: string }[] = isPublicView
+    ? [{ id: "cards", label: `Karty Eventów (${eventGroups.length})` }]
+    : [
+        { id: "cards", label: `Karty Eventów (${eventGroups.length})` },
+        { id: "concerts", label: "Baza koncertów" },
+        { id: "crew", label: `Ekipa (${crewProfiles.length})` },
+        { id: "clash", label: "Clashfinder" },
+      ];
 
   return (
     <div className="space-y-4">
@@ -280,40 +271,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setSubTab("cards")}
-            className={`fl-btn !text-xs ${subTab === "cards" ? "fl-btn-primary" : ""}`}
-          >
-            Karty Eventów ({eventGroups.length})
-          </button>
-          {!isPublicView && (
-            <>
-              <button
-                type="button"
-                onClick={() => setSubTab("concerts")}
-                className={`fl-btn !text-xs ${subTab === "concerts" ? "fl-btn-primary" : ""}`}
-              >
-                Baza koncertów eventu
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("crew")}
-                className={`fl-btn !text-xs ${subTab === "crew" ? "fl-btn-primary" : ""}`}
-              >
-                Baza Ekipy ({crewProfiles.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("clash")}
-                className={`fl-btn !text-xs ${subTab === "clash" ? "fl-btn-primary" : ""}`}
-              >
-                Clashfinder
-              </button>
-            </>
-          )}
-        </div>
+        <SegmentedControl
+          layoutGroup="events-subtabs"
+          value={subTab}
+          onChange={setSubTab}
+          options={tabOptions}
+        />
 
         {focusedEventKey && onClearFocusedEvent && (
           <button type="button" onClick={onClearFocusedEvent} className="fl-btn !text-xs">
@@ -340,7 +303,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               <div
                 id={`event-card-${g.key}`}
                 key={g.key}
-                className={`flex flex-col justify-between gap-3 rounded-2xl border bg-[var(--surface)] p-4 transition ${
+                className={`fl-surface flex flex-col justify-between gap-3 rounded-2xl border bg-[var(--surface)] p-4 transition-colors ${
                   isFocused
                     ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
                     : "border-[var(--border)]"
@@ -532,7 +495,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {subTab === "concerts" && !isPublicView && (
-        <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <div className="fl-surface space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="flex flex-wrap gap-2">
             <select
               className="fl-input w-full sm:max-w-md"
@@ -561,7 +524,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left text-[11px] font-semibold text-[var(--text-muted)]">
                   <th className="px-3 py-2">Data</th>
                   <th className="px-3 py-2">Artysta</th>
                   <th className="px-3 py-2">Rodzaj</th>
@@ -572,10 +535,16 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </thead>
               <tbody>
                 {filteredConcerts
-                  .filter((c) => !selectedEventKey || `${c.event || "Koncert"}|${c.rok || "?"}` === selectedEventKey)
-                  .filter((c) => kindFilter === "all" || getConcertKind(c, eventsMeta, allConcerts) === kindFilter)
+                  .filter(
+                    (c) => !selectedEventKey || `${c.event || "Koncert"}|${c.rok || "?"}` === selectedEventKey
+                  )
+                  .filter(
+                    (c) =>
+                      kindFilter === "all" ||
+                      getConcertKind(c, undefined, eventsMeta, allConcerts) === kindFilter
+                  )
                   .map((c) => {
-                    const kind = getConcertKind(c, eventsMeta, allConcerts);
+                    const kind = getConcertKind(c, undefined, eventsMeta, allConcerts);
                     const isFest = kind === "festival";
                     return (
                       <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]">
@@ -593,7 +562,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                 ? "Kliknij, aby przełączyć Solowy / Festiwal"
                                 : "Rodzaj wydarzenia"
                             }
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
                               isFest
                                 ? "border-[var(--accent)] bg-[var(--surface-2)] text-[var(--accent)]"
                                 : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -643,7 +612,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             return (
               <div
                 key={cr.name}
-                className="flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+                className="fl-surface flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
@@ -681,7 +650,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {subTab === "clash" && !isPublicView && (
-        <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="fl-surface space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <p className="text-xs text-[var(--text-muted)]">
             Dodawaj godziny występów — nakładające się sloty zostaną automatycznie oznaczone jako konflikt.
           </p>
@@ -689,7 +658,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
             onSubmit={(e) => {
               e.preventDefault();
               if (!cfArtist.trim() || !cfStart.trim() || !cfEnd.trim()) return;
-              onAddClashSlot({ artist: cfArtist.trim(), stage: cfStage.trim(), start: cfStart.trim(), end: cfEnd.trim() });
+              onAddClashSlot({
+                artist: cfArtist.trim(),
+                stage: cfStage.trim(),
+                start: cfStart.trim(),
+                end: cfEnd.trim(),
+              });
               setCfArtist("");
               setCfStage("");
             }}
@@ -763,13 +737,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
               );
             })}
             {clashAnalysis.items.length === 0 && (
-              <div className="py-4 text-center text-xs text-[var(--text-muted)]">Brak dodanych występów.</div>
+              <div className="py-4 text-center text-xs text-[var(--text-muted)]">
+                Brak dodanych występów.
+              </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Line-up Editor Bottom Sheet */}
       <BottomSheet
         open={!!lineupEditKey}
         onOpenChange={(o) => !o && setLineupEditKey(null)}
@@ -792,7 +767,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
               type="button"
               onClick={async () => {
                 if (!lineupEditKey) return;
-                const list = [...new Set(lineupText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean))];
+                const list = [
+                  ...new Set(
+                    lineupText
+                      .split(/[\n,;]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                  ),
+                ];
                 await onSaveLineup(lineupEditKey, list);
                 setExpandedLineups((prev) => new Set(prev).add(lineupEditKey));
                 setLineupEditKey(null);
@@ -805,7 +787,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Photo / Poster Lightbox Sheet */}
       <BottomSheet
         open={!!lightbox}
         onOpenChange={(o) => !o && setLightbox(null)}
