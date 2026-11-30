@@ -43,11 +43,20 @@ import {
 import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
 import { KindToggle } from "./ui/SmoothControls";
-import { FriendOverlapBadge, matchUpcomingFriends, useFriendsOverlap } from "./ui/FriendOverlapBadge";
+import {
+  FriendOverlapBadge,
+  matchUpcomingFriends,
+  useFriendsOverlap,
+} from "./ui/FriendOverlapBadge";
 
 const MONTH_LABELS = [
   "Sty", "Lut", "Mar", "Kwi", "Maj", "Cze",
   "Lip", "Sie", "Wrz", "Paź", "Lis", "Gru",
+];
+
+const MONTH_FULL_PL = [
+  "Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec",
+  "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień",
 ];
 
 const PIE_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"];
@@ -118,6 +127,25 @@ function resolveCoordsTuple(
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/ł/g, "l");
   return EXTRA_CITIES[norm] || null;
+}
+
+function buildQuizOptions(correct: string, pool: string[], maxOptions = 4): string[] {
+  const cleanCorrect = correct.trim();
+  if (!cleanCorrect) return [];
+  const seen = new Set<string>([cleanCorrect.toLowerCase()]);
+  const distractors: string[] = [];
+  for (const item of pool) {
+    const clean = String(item || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      distractors.push(clean);
+      if (distractors.length >= maxOptions - 1) break;
+    }
+  }
+  if (distractors.length === 0) return [];
+  return [cleanCorrect, ...distractors].sort((a, b) => a.localeCompare(b, "pl"));
 }
 
 const StableChartBox: React.FC<{
@@ -216,6 +244,8 @@ export const StartView: React.FC<any> = (props) => {
     props.settings?.streaming_platform ||
     "spotify";
 
+  const friendsOverlap = useFriendsOverlap(!props.isPublicView);
+
   const [localCache, setLocalCache] = useState<Record<string, ResolvedArtist>>(() => ({
     ...loadLocalArtistCache(),
     ...(parentArtistsCache || {}),
@@ -227,7 +257,6 @@ export const StartView: React.FC<any> = (props) => {
   const [typeSearch, setTypeSearch] = useState("");
   const [, setDataRevision] = useState(0);
 
-  const friendsOverlap = useFriendsOverlap(!props.isPublicView);
   const [dossierArtist, setDossierArtist] = useState<string | null>(null);
   const [playingArtist, setPlayingArtist] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -236,6 +265,7 @@ export const StartView: React.FC<any> = (props) => {
   const [quizIndex, setQuizIndex] = useState<number>(0);
   const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
   const [quizScore, setQuizScore] = useState<number>(0);
+  const [quizFinished, setQuizFinished] = useState<boolean>(false);
 
   useEffect(() => {
     const handler = () => {
@@ -330,9 +360,12 @@ export const StartView: React.FC<any> = (props) => {
     const artistCounts = new Map<string, { name: string; count: number; km: number }>();
     const cityCounts = new Map<string, number>();
     const countryCounts = new Map<string, number>();
+    const eventCounts = new Map<string, number>();
     const eventSet = new Set<string>();
     const yearCounts = new Map<string, number>();
     const genreCounts = new Map<string, number>();
+    const dayCounts = new Map<string, number>();
+    const crewCounts = new Map<string, number>();
     const monthCounts = new Array<number>(12).fill(0);
     const ratingCounts = new Map<number, number>([
       [5, 0], [4, 0], [3, 0], [2, 0], [1, 0],
@@ -342,6 +375,9 @@ export const StartView: React.FC<any> = (props) => {
     let festivalCount = 0;
     let soloCount = 0;
     let totalKm = 0;
+    let farthestCity: { city: string; country: string; km: number } | null = null;
+    const allCityDistances: { city: string; km: number }[] = [];
+    const seenDistCities = new Set<string>();
 
     concerts.forEach((c) => {
       const art = (c.artysta || "").trim();
@@ -350,13 +386,34 @@ export const StartView: React.FC<any> = (props) => {
       const rawDate = String(c.data || "");
       const yr = String(c.rok || (rawDate.length >= 4 ? rawDate.slice(0, 4) : ""));
       const ev = (c.event || "").trim();
+      const crew = (c.z_kim || "").trim();
       const rating = Math.round(Number(c.ocena) || 0);
 
       if (city) cityCounts.set(city, (cityCounts.get(city) || 0) + 1);
       if (country) countryCounts.set(country, (countryCounts.get(country) || 0) + 1);
-      if (ev) eventSet.add(ev);
+      if (ev) {
+        eventSet.add(ev);
+        const evLabel = yr ? `${ev} (${yr})` : ev;
+        eventCounts.set(evLabel, (eventCounts.get(evLabel) || 0) + 1);
+      }
       if (yr) yearCounts.set(yr, (yearCounts.get(yr) || 0) + 1);
+      if (crew) crewCounts.set(crew, (crewCounts.get(crew) || 0) + 1);
 
+      // Dzień tygodnia
+      const rawDay = String(c.dzien || "").trim().toLowerCase();
+      if (rawDay) {
+        const niceDay = rawDay.charAt(0).toUpperCase() + rawDay.slice(1);
+        dayCounts.set(niceDay, (dayCounts.get(niceDay) || 0) + 1);
+      } else if (/^\d{4}-\d{2}-\d{2}/.test(rawDate)) {
+        const dObj = new Date(rawDate.slice(0, 10) + "T12:00:00");
+        if (!isNaN(dObj.getTime())) {
+          const daysPl = ["Niedziela", "Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek", "Sobota"];
+          const dn = daysPl[dObj.getDay()];
+          dayCounts.set(dn, (dayCounts.get(dn) || 0) + 1);
+        }
+      }
+
+      // Gatunki
       const artistMeta = art ? localCache[art.toLowerCase()] : undefined;
       const rawGenres: string[] = [];
       const concertGenreField = c.gatunek || c.genre || c.kategoria || c.styl;
@@ -395,8 +452,15 @@ export const StartView: React.FC<any> = (props) => {
       const coords = resolveCoordsTuple(city, cityCoords);
       let roundTripKm = 0;
       if (coords) {
-        const oneWay = haversineKm(homeCoords[0], homeCoords[1], coords[0], coords[1]);
-        if (oneWay > 15) roundTripKm = Math.round(oneWay * 2);
+        const oneWay = Math.round(haversineKm(homeCoords[0], homeCoords[1], coords[0], coords[1]));
+        if (city && !seenDistCities.has(city.toLowerCase())) {
+          seenDistCities.add(city.toLowerCase());
+          allCityDistances.push({ city, km: oneWay });
+        }
+        if (!farthestCity || oneWay > farthestCity.km) {
+          farthestCity = { city, country, km: oneWay };
+        }
+        if (oneWay > 15) roundTripKm = oneWay * 2;
       }
 
       const tripKey = `${yr}|${ev}|${city.toLowerCase()}`;
@@ -449,6 +513,13 @@ export const StartView: React.FC<any> = (props) => {
     const soloToFestRatio =
       festivalCount > 0 ? (soloCount / festivalCount).toFixed(1) : `${soloCount}`;
 
+    const topEvents = Array.from(eventCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const topDays = Array.from(dayCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const topCrews = Array.from(crewCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const topForeignCountries = Array.from(countryCounts.entries())
+      .filter(([c]) => c.toLowerCase() !== "polska")
+      .sort((a, b) => b[1] - a[1]);
+
     return {
       totalConcerts: concerts.length,
       uniqueArtists: artistCounts.size,
@@ -463,10 +534,17 @@ export const StartView: React.FC<any> = (props) => {
       topKmArtist,
       yearSeries,
       monthSeries,
+      monthCounts,
       typeSeries,
       citySeries,
       genreSeries,
       ratingSeries,
+      topEvents,
+      topDays,
+      topCrews,
+      topForeignCountries,
+      farthestCity,
+      allCityDistances: allCityDistances.sort((a, b) => b.km - a.km),
       hasRatings: Array.from(ratingCounts.values()).some((v) => v > 0),
     };
   }, [concerts, allConcerts, eventsMeta, cityCoords, homeCoords, localCache, typeOverrides]);
@@ -495,56 +573,234 @@ export const StartView: React.FC<any> = (props) => {
     return { concert: concerts[idx], isAnniversary: false };
   }, [concerts, memorySeed]);
 
+  // Rozbudowany Quiz — do 12 dynamicznych pytań z własnej historii użytkownika
   const quizQuestions = useMemo(() => {
-    const qs: { question: string; options: string[]; answer: string }[] = [];
-    if (stats.topArtists.length >= 4) {
-      const top = stats.topArtists[0];
-      const opts = [
-        top.name,
-        stats.topArtists[1].name,
-        stats.topArtists[2].name,
-        stats.topArtists[3].name,
-      ].sort();
-      qs.push({
-        question: "Którego artystę widziałeś na żywo najwięcej razy?",
-        options: opts,
-        answer: top.name,
-      });
-    }
-    if (stats.yearSeries.length >= 4) {
-      const bestYear = [...stats.yearSeries].sort((a, b) => b.koncerty - a.koncerty)[0];
-      const opts = stats.yearSeries.slice(0, 4).map((y) => y.rok);
-      if (!opts.includes(bestYear.rok)) opts[0] = bestYear.rok;
-      qs.push({
-        question: "W którym roku zaliczyłeś swój absolutny rekord koncertowy?",
-        options: Array.from(new Set(opts)).sort(),
-        answer: bestYear.rok,
-      });
-    }
-    if (stats.topKmArtist && stats.topArtists.length >= 4) {
-      const opts = Array.from(
-        new Set([
-          stats.topKmArtist.name,
-          stats.topArtists[0].name,
-          stats.topArtists[1].name,
-          stats.topArtists[2].name,
-          stats.topArtists[3].name,
-        ])
-      )
-        .slice(0, 4)
-        .sort();
-      qs.push({
-        question: "Za którym artystą przejechałeś łącznie najwięcej kilometrów?",
-        options: opts,
-        answer: stats.topKmArtist.name,
-      });
-    }
-    return qs;
-  }, [stats]);
+    const qs: { question: string; options: string[]; answer: string; hint?: string }[] = [];
 
-  const currentQuestion = quizQuestions.length
-    ? quizQuestions[quizIndex % quizQuestions.length]
-    : null;
+    // 1. Król Sceny
+    if (stats.topArtists.length >= 2) {
+      const top = stats.topArtists[0];
+      const opts = buildQuizOptions(top.name, stats.topArtists.slice(1, 8).map((a) => a.name));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Którego artystę widziałeś na żywo najwięcej razy?",
+          options: opts,
+          answer: top.name,
+          hint: `${top.count}× na żywo`,
+        });
+      }
+    }
+
+    // 2. Rekordowy rok
+    if (stats.yearSeries.length >= 2) {
+      const sortedYears = [...stats.yearSeries].sort((a, b) => b.koncerty - a.koncerty);
+      const bestYear = sortedYears[0];
+      const opts = buildQuizOptions(bestYear.rok, sortedYears.slice(1, 6).map((y) => y.rok));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "W którym roku zaliczyłeś swój absolutny rekord koncertowy?",
+          options: opts,
+          answer: bestYear.rok,
+          hint: `${bestYear.koncerty} koncertów w tym roku`,
+        });
+      }
+    }
+
+    // 3. Najwięcej kilometrów za artystą
+    if (stats.topKmArtist && stats.topKmArtist.km > 0 && stats.topArtists.length >= 2) {
+      const opts = buildQuizOptions(
+        stats.topKmArtist.name,
+        stats.topArtists.map((a) => a.name)
+      );
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Za którym artystą przejechałeś łącznie najwięcej kilometrów?",
+          options: opts,
+          answer: stats.topKmArtist.name,
+          hint: `${stats.topKmArtist.km.toLocaleString("pl-PL")} km`,
+        });
+      }
+    }
+
+    // 4. Top miasto koncertowe
+    if (stats.citySeries.length >= 2) {
+      const topCity = stats.citySeries[0];
+      const opts = buildQuizOptions(
+        topCity.miasto,
+        stats.citySeries.slice(1).map((c) => c.miasto)
+      );
+      if (opts.length >= 2) {
+        qs.push({
+          question: "W którym mieście zaliczyłeś najwięcej występów na żywo?",
+          options: opts,
+          answer: topCity.miasto,
+          hint: `${topCity.liczba} koncertów`,
+        });
+      }
+    }
+
+    // 5. Pierwszy zapisany koncert
+    const datedConcerts = [...concerts]
+      .filter((c) => c.artysta && (c.data || c.rok))
+      .sort((a, b) => String(a.data || a.rok).localeCompare(String(b.data || b.rok)));
+    if (datedConcerts.length >= 4) {
+      const first = datedConcerts[0];
+      const opts = buildQuizOptions(
+        first.artysta,
+        [...stats.topArtists.map((a) => a.name), ...datedConcerts.slice(1, 10).map((c) => c.artysta)]
+      );
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Który artysta otwiera całą Twoją zapisaną historię koncertową?",
+          options: opts,
+          answer: first.artysta,
+          hint: `${first.data || first.rok}${first.miasto ? ` • ${first.miasto}` : ""}`,
+        });
+      }
+    }
+
+    // 6. Najczęstszy gatunek muzyczny
+    if (stats.genreSeries.length >= 2) {
+      const topG = stats.genreSeries[0];
+      const opts = buildQuizOptions(topG.gatunek, stats.genreSeries.slice(1).map((g) => g.gatunek));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Jaki gatunek muzyczny dominuje na Twoich wyjazdach?",
+          options: opts,
+          answer: topG.gatunek,
+          hint: `${topG.liczba} koncertów`,
+        });
+      }
+    }
+
+    // 7. Największy maraton festiwalowy / eventowy
+    if (stats.topEvents.length >= 2 && stats.topEvents[0][1] >= 2) {
+      const [bestEv, bestEvCount] = stats.topEvents[0];
+      const opts = buildQuizOptions(bestEv, stats.topEvents.slice(1, 8).map((e) => e[0]));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Na którym wydarzeniu widziałeś najwięcej występów podczas jednej edycji?",
+          options: opts,
+          answer: bestEv,
+          hint: `${bestEvCount} występów`,
+        });
+      }
+    }
+
+    // 8. Najdalsza podróż koncertowa
+    if (stats.farthestCity && stats.farthestCity.km > 100 && stats.allCityDistances.length >= 3) {
+      const opts = buildQuizOptions(
+        stats.farthestCity.city,
+        stats.allCityDistances.slice(1, 8).map((c) => c.city)
+      );
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Które miasto było Twoją najdalszą podróżą koncertową od bazy?",
+          options: opts,
+          answer: stats.farthestCity.city,
+          hint: `${stats.farthestCity.km.toLocaleString("pl-PL")} km w jedną stronę`,
+        });
+      }
+    }
+
+    // 9. Szczytowy miesiąc sezonu
+    const rankedMonths = stats.monthCounts
+      .map((cnt, idx) => ({ name: MONTH_FULL_PL[idx], cnt }))
+      .filter((m) => m.cnt > 0)
+      .sort((a, b) => b.cnt - a.cnt);
+    if (rankedMonths.length >= 3) {
+      const bestM = rankedMonths[0];
+      const opts = buildQuizOptions(bestM.name, rankedMonths.slice(1, 6).map((m) => m.name));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "W którym miesiącu roku najczęściej stoisz pod sceną?",
+          options: opts,
+          answer: bestM.name,
+          hint: `${bestM.cnt} koncertów łącznie`,
+        });
+      }
+    }
+
+    // 10. Ulubiony dzień tygodnia
+    if (stats.topDays.length >= 3) {
+      const [bestDay, bestDayCnt] = stats.topDays[0];
+      const opts = buildQuizOptions(bestDay, stats.topDays.slice(1, 6).map((d) => d[0]));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "W jaki dzień tygodnia najczęściej chodzisz na koncerty?",
+          options: opts,
+          answer: bestDay,
+          hint: `${bestDayCnt} razy`,
+        });
+      }
+    }
+
+    // 11. Najwierniejsza ekipa
+    if (stats.topCrews.length >= 2) {
+      const [bestCrew, bestCrewCnt] = stats.topCrews[0];
+      const opts = buildQuizOptions(bestCrew, stats.topCrews.slice(1, 6).map((c) => c[0]));
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Z kim przeżyłeś najwięcej wspólnych występów na żywo?",
+          options: opts,
+          answer: bestCrew,
+          hint: `${bestCrewCnt} wspólnych koncertów`,
+        });
+      }
+    }
+
+    // 12. Najczęstszy zagraniczny kraj
+    if (stats.topForeignCountries.length >= 2) {
+      const [topForeign, topForeignCnt] = stats.topForeignCountries[0];
+      const opts = buildQuizOptions(
+        topForeign,
+        stats.topForeignCountries.slice(1, 6).map((c) => c[0])
+      );
+      if (opts.length >= 2) {
+        qs.push({
+          question: "Który zagraniczny kraj odwiedzałeś koncertowo najczęściej?",
+          options: opts,
+          answer: topForeign,
+          hint: `${topForeignCnt} koncertów`,
+        });
+      }
+    }
+
+    return qs;
+  }, [concerts, stats]);
+
+  const currentQuestion =
+    !quizFinished && quizQuestions.length > 0 && quizIndex < quizQuestions.length
+      ? quizQuestions[quizIndex]
+      : null;
+
+  const handleNextQuestion = () => {
+    setSelectedAnswer(null);
+    if (quizIndex + 1 >= quizQuestions.length) {
+      setQuizFinished(true);
+    } else {
+      setQuizIndex((i) => i + 1);
+    }
+  };
+
+  const handleRestartQuiz = () => {
+    setQuizIndex(0);
+    setQuizScore(0);
+    setSelectedAnswer(null);
+    setQuizFinished(false);
+  };
+
+  const quizPct = quizQuestions.length
+    ? Math.round((quizScore / quizQuestions.length) * 100)
+    : 0;
+  const quizRank =
+    quizPct >= 90
+      ? "Absolutna Encyklopedia Sceny"
+      : quizPct >= 70
+      ? "Koncertowy Weteran"
+      : quizPct >= 50
+      ? "Stały Bywalec Festiwali"
+      : "Czas odświeżyć wspomnienia!";
 
   const heroArtist = stats.topArtists[0];
   const heroMeta = heroArtist ? localCache[heroArtist.name.toLowerCase()] : undefined;
@@ -828,7 +1084,7 @@ export const StartView: React.FC<any> = (props) => {
         </div>
       </section>
 
-      {/* 5. Wehikuł Czasu + Koncertowy Quiz */}
+      {/* 5. Wehikuł Czasu + Rozbudowany Quiz Koncertowy */}
       {!isFiltered && (
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {timeMachineConcert?.concert && (
@@ -876,71 +1132,113 @@ export const StartView: React.FC<any> = (props) => {
             </div>
           )}
 
-          {currentQuestion && (
+          {quizQuestions.length > 0 && (
             <div className="fl-surface flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[var(--accent)]">Sprawdź swoją pamięć</span>
-                  <span className="tabular-nums text-[var(--text-muted)]">
-                    Wynik: {quizScore} pkt
-                  </span>
-                </div>
-
-                <h3 className="mt-2.5 font-display text-base font-bold leading-snug">
-                  {currentQuestion.question}
-                </h3>
-
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  {currentQuestion.options.map((opt) => {
-                    const isPicked = selectedAnswer === opt;
-                    const isCorrect = opt === currentQuestion.answer;
-                    let cls =
-                      "rounded-xl border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 py-2 text-left text-xs font-medium hover:opacity-90";
-                    if (selectedAnswer) {
-                      if (isCorrect) {
-                        cls =
-                          "rounded-xl border border-emerald-500/60 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-500";
-                      } else if (isPicked) {
-                        cls =
-                          "rounded-xl border border-rose-500/60 bg-rose-500/15 px-3 py-2 text-left text-xs font-semibold text-rose-500";
-                      }
-                    }
-                    return (
-                      <button
-                        key={opt}
-                        type="button"
-                        disabled={Boolean(selectedAnswer)}
-                        onClick={() => {
-                          setSelectedAnswer(opt);
-                          if (opt === currentQuestion.answer) setQuizScore((s) => s + 1);
-                        }}
-                        className={cls}
-                      >
-                        <span className="flex items-center justify-between gap-1">
-                          <span className="truncate">{opt}</span>
-                          {selectedAnswer && isCorrect && <IconCheck size={14} />}
-                          {selectedAnswer && isPicked && !isCorrect && <IconX size={14} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {selectedAnswer && (
-                <div className="mt-3 flex justify-end">
+              {quizFinished ? (
+                <div className="flex flex-1 flex-col items-center justify-center py-2 text-center">
+                  <div className="grid h-12 w-12 place-items-center rounded-2xl bg-[var(--accent)] text-[var(--accent-ink,#fff)]">
+                    <IconTrophy size={24} stroke={1.8} />
+                  </div>
+                  <h3 className="mt-3 font-display text-lg font-extrabold">
+                    Odpowiedziałeś na wszystkie pytania!
+                  </h3>
+                  <p className="mt-1 text-xs font-semibold text-[var(--accent)]">{quizRank}</p>
+                  <div className="tabular-nums mt-2 font-display text-2xl font-extrabold">
+                    {quizScore} / {quizQuestions.length}{" "}
+                    <span className="text-sm font-normal text-[var(--text-muted)]">({quizPct}%)</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedAnswer(null);
-                      setQuizIndex((i) => i + 1);
-                    }}
-                    className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    onClick={handleRestartQuiz}
+                    className="fl-btn fl-btn-primary mt-4 !rounded-full !px-4 !py-1.5 !text-xs"
                   >
-                    Następne pytanie →
+                    <IconRefresh size={14} /> Zagraj ponownie
                   </button>
                 </div>
-              )}
+              ) : currentQuestion ? (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[var(--accent)]">
+                        Quiz z Twojej historii ({quizIndex + 1}/{quizQuestions.length})
+                      </span>
+                      <span className="tabular-nums text-[var(--text-muted)]">
+                        Wynik: {quizScore} pkt
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)] transition-all"
+                        style={{
+                          width: `${Math.round(
+                            ((quizIndex + (selectedAnswer ? 1 : 0)) / quizQuestions.length) * 100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+
+                    <h3 className="mt-3 font-display text-base font-bold leading-snug">
+                      {currentQuestion.question}
+                    </h3>
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      {currentQuestion.options.map((opt) => {
+                        const isPicked = selectedAnswer === opt;
+                        const isCorrect = opt === currentQuestion.answer;
+                        let cls =
+                          "rounded-xl border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 py-2 text-left text-xs font-medium hover:opacity-90";
+                        if (selectedAnswer) {
+                          if (isCorrect) {
+                            cls =
+                              "rounded-xl border border-emerald-500/60 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-500";
+                          } else if (isPicked) {
+                            cls =
+                              "rounded-xl border border-rose-500/60 bg-rose-500/15 px-3 py-2 text-left text-xs font-semibold text-rose-500";
+                          }
+                        }
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            disabled={Boolean(selectedAnswer)}
+                            onClick={() => {
+                              setSelectedAnswer(opt);
+                              if (opt === currentQuestion.answer) setQuizScore((s) => s + 1);
+                            }}
+                            className={cls}
+                          >
+                            <span className="flex items-center justify-between gap-1">
+                              <span className="truncate">{opt}</span>
+                              {selectedAnswer && isCorrect && <IconCheck size={14} className="shrink-0" />}
+                              {selectedAnswer && isPicked && !isCorrect && (
+                                <IconX size={14} className="shrink-0" />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {selectedAnswer && (
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-xs">
+                      <span className="truncate text-[var(--text-muted)]">
+                        {currentQuestion.hint ? `Fakt: ${currentQuestion.hint}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleNextQuestion}
+                        className="shrink-0 font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        {quizIndex + 1 >= quizQuestions.length
+                          ? "Zobacz wynik →"
+                          : "Następne pytanie →"}
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : null}
             </div>
           )}
         </section>
@@ -963,8 +1261,13 @@ export const StartView: React.FC<any> = (props) => {
                   <div className="truncate text-xs text-[var(--text-muted)]">
                     {u.event ? `${u.event} · ` : ""}
                     {u.miasto} · {u.data}
-                  <FriendOverlapBadge friends={matchUpcomingFriends(friendsOverlap, u.event, u.artysta, u.rok)} prefix="Jedzie też" />
                   </div>
+                  {!props.isPublicView && (
+                    <FriendOverlapBadge
+                      friends={matchUpcomingFriends(friendsOverlap, u.event, u.artysta, u.rok)}
+                      prefix="Jedzie też"
+                    />
+                  )}
                 </div>
                 <span className="ml-2 shrink-0 rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-semibold">
                   {u.status_biletu || u.status || "Plan"}

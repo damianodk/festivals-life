@@ -166,3 +166,6 @@ input[type="date"].fl-input {
 input[type="date"].fl-input::-webkit-date-and-time-value {
   text-align: left;
 }
+/* Wszystkie szuflady Vaul zawsze nad dolnym paskiem nawigacji mobilnej */
+[vaul-overlay] { z-index: 1600 !important; }
+[vaul-drawer] { z-index: 1610 !important; }

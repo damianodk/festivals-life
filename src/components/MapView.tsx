@@ -10,10 +10,13 @@ import {
   IconMapPin,
   IconMusic,
   IconRoute,
+  IconUser,
+  IconUsers,
 } from "@tabler/icons-react";
 import type { Concert, ThemeId, UserSettings } from "../types";
 import { getCityCoords, haversineKm } from "../lib/geo";
 import { THEME_PROFILES } from "../lib/themes";
+import { getSupabase } from "../lib/supabase";
 import { BottomSheet } from "./ui/BottomSheet";
 
 interface MapViewProps {
@@ -21,10 +24,19 @@ interface MapViewProps {
   settings: UserSettings;
   cityCoords: Record<string, [number, number]>;
   theme: ThemeId;
+  isPublicView?: boolean;
 }
 
 type BasemapMode = "auto" | "osm" | "satellite";
 type ScopePreset = "pl" | "eu" | "world";
+type MapAudienceMode = "me" | "crew";
+
+interface FriendMapRow {
+  city: string;
+  country: string;
+  concerts_count: number;
+  friends: string[];
+}
 
 interface CityPoint {
   city: string;
@@ -32,6 +44,9 @@ interface CityPoint {
   lat: number;
   lng: number;
   count: number;
+  myCount: number;
+  friendsCount: number;
+  friends: string[];
   kmFromHome: number;
   events: string[];
   concerts: Concert[];
@@ -269,7 +284,13 @@ const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number
   world: { center: [24.0, 32.0], zoom: 1.5, pitch: 0 },
 };
 
-export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords, theme }) => {
+export const MapView: React.FC<MapViewProps> = ({
+  concerts,
+  settings,
+  cityCoords,
+  theme,
+  isPublicView = false,
+}) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -277,6 +298,10 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
   const hitTargetsRef = useRef<ScreenCluster[]>([]);
 
   const [scope, setScope] = useState<ScopePreset>("pl");
+  const [audienceMode, setAudienceMode] = useState<MapAudienceMode>("me");
+  const [friendsMapRows, setFriendsMapRows] = useState<FriendMapRow[]>([]);
+  const [loadingCrewMap, setLoadingCrewMap] = useState<boolean>(false);
+
   const [basemap, setBasemap] = useState<BasemapMode>("auto");
   const [radius, setRadius] = useState<number>(48);
   const [intensity, setIntensity] = useState<number>(6);
@@ -291,6 +316,33 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
   const heatLut = useMemo(() => buildHeatLut(palette.heatStops), [palette.heatStops]);
   const homeLatLng = settings.hometown_coords || [52.4064, 16.9252];
 
+  // Faza 4: Pobieranie punktów miast znajomych po przełączeniu na tryb "Ze znajomymi"
+  useEffect(() => {
+    if (isPublicView || audienceMode !== "crew") return;
+    const sb = getSupabase();
+    if (!sb) return;
+
+    let cancelled = false;
+    setLoadingCrewMap(true);
+    (async () => {
+      try {
+        const { data, error } = await sb.rpc("get_friends_map_points");
+        if (!cancelled && !error && Array.isArray(data)) {
+          setFriendsMapRows(data as FriendMapRow[]);
+          if (data.length === 0) {
+            toast.info("Brak publicznych miast u obserwowanych znajomych — zaobserwuj znajomych w zakładce Znajomi.");
+          }
+        }
+      } finally {
+        if (!cancelled) setLoadingCrewMap(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [audienceMode, isPublicView]);
+
   const cityPoints = useMemo<CityPoint[]>(() => {
     const map = new Map<string, CityPoint>();
     for (const c of concerts) {
@@ -302,6 +354,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       const existing = map.get(key);
       if (existing) {
         existing.count += 1;
+        existing.myCount += 1;
         if (c.event && !existing.events.includes(c.event)) existing.events.push(c.event);
         existing.concerts.push(c);
       } else {
@@ -312,16 +365,58 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
           lat: coords[0],
           lng: coords[1],
           count: 1,
+          myCount: 1,
+          friendsCount: 0,
+          friends: [],
           kmFromHome: km,
           events: c.event ? [c.event] : [],
           concerts: [c],
         });
       }
     }
+
+    if (audienceMode === "crew" && friendsMapRows.length > 0) {
+      for (const fr of friendsMapRows) {
+        const city = (fr.city || "").trim();
+        if (!city) continue;
+        const coords = resolveCoords(city, cityCoords);
+        if (!coords) continue;
+        const key = city.toLowerCase();
+        const fCount = Number(fr.concerts_count) || 0;
+        const fList = Array.isArray(fr.friends) ? fr.friends : [];
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += fCount;
+          existing.friendsCount += fCount;
+          existing.friends = Array.from(new Set([...existing.friends, ...fList]));
+        } else {
+          const km = Math.round(haversineKm(homeLatLng[0], homeLatLng[1], coords[0], coords[1]));
+          map.set(key, {
+            city,
+            country: fr.country || "",
+            lat: coords[0],
+            lng: coords[1],
+            count: fCount,
+            myCount: 0,
+            friendsCount: fCount,
+            friends: fList,
+            kmFromHome: km,
+            events: [],
+            concerts: [],
+          });
+        }
+      }
+    }
+
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [concerts, cityCoords, homeLatLng]);
+  }, [concerts, cityCoords, homeLatLng, audienceMode, friendsMapRows]);
 
   const maxCount = useMemo(() => Math.max(1, ...cityPoints.map((p) => p.count)), [cityPoints]);
+
+  const totalDisplayedConcerts = useMemo(
+    () => cityPoints.reduce((sum, p) => sum + p.count, 0),
+    [cityPoints]
+  );
 
   const totalRoundTripKm = useMemo(() => {
     const seenTrips = new Set<string>();
@@ -374,7 +469,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     [maxCount, palette.heatStops]
   );
 
-  // Główny renderer 60 fps (HeatMapa + Trasy Beziera + Klastry + Punkty Retina)
   const drawOverlay = useCallback(() => {
     const map = mapRef.current;
     const canvas = overlayRef.current;
@@ -421,7 +515,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       return { pt, x: p.x, y: p.y };
     });
 
-    // 1. WARSTWA HEATMAPY (połowa rozdzielczości dla płynnych 60 fps i miękkiego blasku)
+    // 1. WARSTWA HEATMAPY
     const hw = Math.max(1, Math.floor(cssW / 2));
     const hh = Math.max(1, Math.floor(cssH / 2));
     if (!heatCanvasRef.current) {
@@ -507,7 +601,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
       ctx.restore();
     }
 
-    // 3. WARSTWA KLASTROWANYCH PUNKTÓW MIAST + LICZNIKI
+    // 3. WARSTWA KLASTROWANYCH PUNKTÓW MIAST
     const clusters: ScreenCluster[] = [];
     if (sPts) {
       const clusterDist = zoom < 6.4 ? 34 : 0;
@@ -538,7 +632,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         }
       }
 
-      // Oblicz promienie i narysuj od najmniejszych do największych (liderzy zawsze na wierzchu)
       for (const cl of clusters) {
         const isMulti = cl.points.length > 1;
         cl.radius = isMulti
@@ -566,7 +659,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Liczba koncertów w środku
         if (cl.count >= 2 || isMulti) {
           ctx.fillStyle = pal.textColor;
           ctx.font = `800 ${cl.radius >= 18 ? 12 : 10.5}px system-ui, -apple-system, sans-serif`;
@@ -575,7 +667,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
           ctx.fillText(String(cl.count), cl.x, cl.y + 0.5);
         }
 
-        // Etykieta miasta przy przybliżeniu dla głównych miast
         if (!isMulti && zoom >= 5.1 && cl.count >= 6) {
           const lbl = cl.points[0].city;
           ctx.font = "600 10px system-ui, -apple-system, sans-serif";
@@ -597,7 +688,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     hitTargetsRef.current = clusters;
   }, [dotColorForCount]);
 
-  // Inicjalizacja MapLibre
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const cam = SCOPE_CAMERA.pl;
@@ -688,7 +778,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     };
   }, [drawOverlay]);
 
-  // Przełączanie podkładu przy zmianie motywu lub trybu mapy
   const lastStyleSig = useRef<string>(`${basemap}:${palette.isDark}:${palette.bgTint}`);
   useEffect(() => {
     const map = mapRef.current;
@@ -700,7 +789,6 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
     }
   }, [basemap, palette]);
 
-  // Natychmiastowe przerysowanie nakładki przy zmianie suwaków, motywów lub filtrów
   useEffect(() => {
     drawOverlay();
   }, [cityPoints, palette, radius, intensity, showPoints, showArcs, drawOverlay]);
@@ -752,7 +840,7 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
 
       const pad = Math.round(22 * scale);
       const boxH = Math.round(52 * scale);
-      const boxW = Math.min(w - pad * 2, Math.round(440 * scale));
+      const boxW = Math.min(w - pad * 2, Math.round(470 * scale));
       const bx = pad;
       const by = h - boxH - pad;
 
@@ -763,19 +851,23 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
 
       ctx.fillStyle = palette.legendText;
       ctx.font = `800 ${Math.round(14 * scale)}px Syne, system-ui, sans-serif`;
-      ctx.fillText("FEST LIFE", bx + Math.round(16 * scale), by + Math.round(22 * scale));
+      ctx.fillText(
+        audienceMode === "crew" ? "FEST LIFE • WSPÓLNA MAPA EKIPY" : "FEST LIFE",
+        bx + Math.round(16 * scale),
+        by + Math.round(22 * scale)
+      );
 
       ctx.font = `500 ${Math.round(11 * scale)}px system-ui, sans-serif`;
       ctx.globalAlpha = 0.78;
       ctx.fillText(
-        `${concerts.length} koncertów • ${cityPoints.length} miast • ${totalRoundTripKm.toLocaleString("pl-PL")} km z ${settings.hometown}`,
+        `${totalDisplayedConcerts} koncertów • ${cityPoints.length} miast • ${totalRoundTripKm.toLocaleString("pl-PL")} km z ${settings.hometown}`,
         bx + Math.round(16 * scale),
         by + Math.round(40 * scale)
       );
       ctx.globalAlpha = 1;
 
       const link = document.createElement("a");
-      link.download = `Fest_Life_HeatMap_${new Date().toISOString().slice(0, 10)}.png`;
+      link.download = `Fest_Life_HeatMap_${audienceMode}_${new Date().toISOString().slice(0, 10)}.png`;
       link.href = out.toDataURL("image/png", 1.0);
       link.click();
       toast.success("Zapisano HeatMapę w jakości HD!");
@@ -801,29 +893,58 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         style={{ zIndex: 2 }}
       />
 
-      {/* 3. Pływający górny pasek */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-center justify-between gap-2 pl-10">
-        <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
-          {(
-            [
-              { id: "pl", label: "Polska" },
-              { id: "eu", label: "Europa" },
-              { id: "world", label: "Świat" },
-            ] as { id: ScopePreset; label: string }[]
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => jumpToScope(item.id)}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                scope === item.id
-                  ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+      {/* 3. Pływający górny pasek: Polska/Europa/Świat + Przełącznik Ekipy + Ikony */}
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2 pl-10">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
+            {(
+              [
+                { id: "pl", label: "Polska" },
+                { id: "eu", label: "Europa" },
+                { id: "world", label: "Świat" },
+              ] as { id: ScopePreset; label: string }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => jumpToScope(item.id)}
+                className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 ${
+                  scope === item.id
+                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {!isPublicView && (
+            <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => setAudienceMode("me")}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  audienceMode === "me"
+                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                <IconUser size={13} /> Ja
+              </button>
+              <button
+                type="button"
+                onClick={() => setAudienceMode("crew")}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  audienceMode === "crew"
+                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                <IconUsers size={13} /> {loadingCrewMap ? "..." : "Ze znajomymi"}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5">
@@ -875,10 +996,21 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
           <div className="flex items-center gap-2 truncate">
             <IconRoute size={14} className="shrink-0 text-[var(--accent)]" />
             <span className="truncate text-[var(--text-muted)]">
-              Baza: <strong className="text-[var(--text)]">{settings.hometown}</strong> •{" "}
-              <strong className="tabular-nums text-[var(--text)]">
-                {totalRoundTripKm.toLocaleString("pl-PL")} km
-              </strong>
+              {audienceMode === "crew" ? (
+                <>
+                  <strong className="text-[var(--text)]">Wspólna Mapa Ekipy</strong> •{" "}
+                  <strong className="tabular-nums text-[var(--text)]">
+                    {totalDisplayedConcerts} konc.
+                  </strong>
+                </>
+              ) : (
+                <>
+                  Baza: <strong className="text-[var(--text)]">{settings.hometown}</strong> •{" "}
+                  <strong className="tabular-nums text-[var(--text)]">
+                    {totalRoundTripKm.toLocaleString("pl-PL")} km
+                  </strong>
+                </>
+              )}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -900,10 +1032,32 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         title="Ustawienia HeatMapy"
-        description={`Pokazywanie ${concerts.length} koncertów w ${cityPoints.length} miastach`}
+        description={`Pokazywanie ${totalDisplayedConcerts} koncertów w ${cityPoints.length} miastach`}
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
+          {!isPublicView && (
+            <div>
+              <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">Zakres danych</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAudienceMode("me")}
+                  className={`fl-btn justify-center !py-2 !text-xs ${audienceMode === "me" ? "fl-btn-primary" : ""}`}
+                >
+                  <IconUser size={14} /> Tylko ja
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAudienceMode("crew")}
+                  className={`fl-btn justify-center !py-2 !text-xs ${audienceMode === "crew" ? "fl-btn-primary" : ""}`}
+                >
+                  <IconUsers size={14} /> Ze znajomymi
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
             <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">Podkład mapy</div>
             <div className="grid grid-cols-3 gap-1.5">
@@ -1016,15 +1170,19 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
           <div className="space-y-3">
             <div className="grid grid-cols-3 gap-2">
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-                <div className="text-[11px] text-[var(--text-muted)]">Koncerty</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {audienceMode === "crew" ? "Ty / Ekipa" : "Koncerty"}
+                </div>
                 <div className="tabular-nums font-display text-lg font-extrabold">
-                  {selectedCity.count}
+                  {audienceMode === "crew"
+                    ? `${selectedCity.myCount} / ${selectedCity.friendsCount}`
+                    : selectedCity.count}
                 </div>
               </div>
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
                 <div className="text-[11px] text-[var(--text-muted)]">Eventy</div>
                 <div className="tabular-nums font-display text-lg font-extrabold">
-                  {selectedCity.events.length || 1}
+                  {selectedCity.events.length || (selectedCity.myCount > 0 ? 1 : 0)}
                 </div>
               </div>
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
@@ -1035,30 +1193,54 @@ export const MapView: React.FC<MapViewProps> = ({ concerts, settings, cityCoords
               </div>
             </div>
 
-            <div className="max-h-[48vh] space-y-2 overflow-y-auto pr-1">
-              {[...selectedCity.concerts]
-                .sort((a, b) => String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || "")))
-                .map((c, idx) => (
-                  <div
-                    key={c.id ?? idx}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 truncate text-sm font-semibold">
-                        <IconMusic size={13} className="shrink-0 text-[var(--accent)]" />
-                        <span className="truncate">{c.artysta}</span>
-                      </div>
-                      <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                        {c.event || c.miejsce || "Koncert"}
-                      </div>
-                    </div>
-                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
-                      <IconCalendarEvent size={12} />
-                      {c.data || c.rok}
+            {selectedCity.friends.length > 0 && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-xs">
+                <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-[var(--accent)]">
+                  <IconUsers size={14} /> Znajomi, którzy tu koncertowali ({selectedCity.friendsCount} konc.)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedCity.friends.map((nick) => (
+                    <span
+                      key={nick}
+                      className="rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 font-mono text-[11px] font-semibold"
+                    >
+                      {nick}
                     </span>
-                  </div>
-                ))}
-            </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedCity.concerts.length > 0 ? (
+              <div className="max-h-[45vh] space-y-2 overflow-y-auto pr-1">
+                {[...selectedCity.concerts]
+                  .sort((a, b) => String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || "")))
+                  .map((c, idx) => (
+                    <div
+                      key={c.id ?? idx}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 truncate text-sm font-semibold">
+                          <IconMusic size={13} className="shrink-0 text-[var(--accent)]" />
+                          <span className="truncate">{c.artysta}</span>
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                          {c.event || c.miejsce || "Koncert"}
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
+                        <IconCalendarEvent size={12} />
+                        {c.data || c.rok}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <p className="py-2 text-center text-xs text-[var(--text-muted)]">
+                Nie byłeś jeszcze w tym mieście na koncercie — odwiedzili je Twoi znajomi.
+              </p>
+            )}
           </div>
         )}
       </BottomSheet>

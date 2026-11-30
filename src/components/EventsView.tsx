@@ -1,15 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconListDetails,
-  IconReceipt,
-  IconExternalLink,
-  IconTrash,
+  IconArrowUpRight,
+  IconCalendarEvent,
+  IconCheck,
+  IconChevronRight,
   IconEdit,
-  IconPlus,
-  IconAlertTriangle,
+  IconExternalLink,
+  IconListDetails,
+  IconMapPin,
   IconMusic,
-  IconSparkles,
+  IconPhoto,
   IconPlayerPlay,
+  IconReceipt,
+  IconRoute,
+  IconSparkles,
+  IconStarFilled,
+  IconTicket,
+  IconTrash,
+  IconUsers,
   IconVideo,
 } from "@tabler/icons-react";
 import type { ClashSlot, Concert, EventMeta, TripExpense, UserSettings } from "../types";
@@ -27,17 +35,29 @@ import {
   nextVisibility,
   normalizeVisibility,
 } from "../lib/socialPhase3";
+import { COUNTRIES_LIST, mergeUniqueOptions } from "../lib/catalogs";
 import { BottomSheet } from "./ui/BottomSheet";
-import { SegmentedControl } from "./ui/SmoothControls";
+import { KindToggle } from "./ui/SmoothControls";
 import { VisibilityBadge, VisibilityPicker } from "./ui/VisibilityPicker";
+import { ComboSelect } from "./ui/ComboSelect";
 import { FriendOverlapBadge, matchPastFriends, useFriendsOverlap } from "./ui/FriendOverlapBadge";
+
+export interface BulkEventUpdatePayload {
+  event: string;
+  rok: number | null;
+  miejsce: string;
+  miasto: string;
+  kraj: string;
+  z_kim: string;
+  kind: ConcertKind;
+}
 
 interface EventsViewProps {
   allConcerts: Concert[];
   filteredConcerts: Concert[];
   eventsMeta: Record<string, EventMeta>;
   tripExpenses: TripExpense[];
-  clashSlots: ClashSlot[];
+  clashSlots?: ClashSlot[];
   settings: UserSettings;
   cityCoords: Record<string, [number, number]>;
   isPublicView: boolean;
@@ -60,16 +80,16 @@ interface EventsViewProps {
   onSaveLineup: (eventKey: string, lineup: string[]) => Promise<void>;
   onOpenSplitwise: (eventKey: string) => void;
   onSaveConcert?: (rec: Omit<Concert, "id">, id?: number) => Promise<void>;
+  onBulkUpdateEvent?: (
+    oldEventKey: string,
+    concertsInEvent: Concert[],
+    updates: BulkEventUpdatePayload
+  ) => Promise<void>;
   onEditConcert: (c: Concert) => void;
   onDeleteConcert: (id: number) => Promise<void>;
   onFilterByCrew: (crew: string) => void;
-  onAddClashSlot: (slot: ClashSlot) => void;
-  onDeleteClashSlot: (idx: number) => void;
-}
-
-function timeToMins(t: string): number | null {
-  const m = String(t || "").match(/(\d{1,2}):(\d{2})/);
-  return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+  onAddClashSlot?: (slot: ClashSlot) => void;
+  onDeleteClashSlot?: (idx: number) => void;
 }
 
 export const EventsView: React.FC<EventsViewProps> = ({
@@ -77,7 +97,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
   filteredConcerts,
   eventsMeta,
   tripExpenses,
-  clashSlots,
   settings,
   cityCoords,
   isPublicView,
@@ -92,21 +111,39 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onSaveLineup,
   onOpenSplitwise,
   onSaveConcert,
+  onBulkUpdateEvent,
   onEditConcert,
   onDeleteConcert,
   onFilterByCrew,
-  onAddClashSlot,
-  onDeleteClashSlot,
 }) => {
-  const [subTab, setSubTab] = useState<"cards" | "concerts" | "crew" | "clash">("cards");
+  const [subTab, setSubTab] = useState<"cards" | "concerts" | "crew">("cards");
   const friendsOverlap = useFriendsOverlap(!isPublicView);
-  const [expandedLineups, setExpandedLineups] = useState<Set<string>>(new Set());
+
+  // Filtry widoku Eventów i Bazy koncertów
+  const [eventKindFilter, setEventKindFilter] = useState<"all" | "festival" | "solo">("all");
   const [selectedEventKey, setSelectedEventKey] = useState<string>("");
-  const [kindFilter, setKindFilter] = useState<"all" | "festival" | "solo">("all");
+  const [concertKindFilter, setConcertKindFilter] = useState<"all" | "festival" | "solo">("all");
+  const [concertSort, setConcertSort] = useState<"newest" | "oldest" | "artist">("newest");
+
   const [savingKindId, setSavingKindId] = useState<number | null>(null);
   const [lineupEditKey, setLineupEditKey] = useState<string | null>(null);
   const [lineupText, setLineupText] = useState("");
   const [uploadVisibility, setUploadVisibility] = useState<VisibilityLevel>("friends");
+
+  // Pełny podgląd i grupowa edycja wybranego eventu
+  const [openedEventKey, setOpenedEventKey] = useState<string | null>(null);
+  const [editingEventMode, setEditingEventMode] = useState<boolean>(false);
+  const [savingEventEdit, setSavingEventEdit] = useState<boolean>(false);
+  const [eventEditDraft, setEventEditDraft] = useState<{
+    event: string;
+    rok: string;
+    miejsce: string;
+    miasto: string;
+    kraj: string;
+    z_kim: string;
+    kind: ConcertKind;
+  } | null>(null);
+
   const [lightbox, setLightbox] = useState<{
     url: string;
     title: string;
@@ -116,11 +153,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
     visibility?: VisibilityLevel;
   } | null>(null);
 
-  const [cfArtist, setCfArtist] = useState("");
-  const [cfStage, setCfStage] = useState("");
-  const [cfStart, setCfStart] = useState("");
-  const [cfEnd, setCfEnd] = useState("");
-
   const activeUploadKeyRef = useRef<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const posterInputRef = useRef<HTMLInputElement | null>(null);
@@ -128,13 +160,22 @@ export const EventsView: React.FC<EventsViewProps> = ({
   useEffect(() => {
     if (!focusedEventKey) return;
     setSubTab("cards");
-    setExpandedLineups((prev) => new Set(prev).add(focusedEventKey));
+    setEventKindFilter("all");
     const timer = window.setTimeout(() => {
       const el = document.getElementById(`event-card-${focusedEventKey}`);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 80);
     return () => window.clearTimeout(timer);
   }, [focusedEventKey]);
+
+  const countryOptions = useMemo(
+    () =>
+      mergeUniqueOptions(
+        COUNTRIES_LIST,
+        allConcerts.map((c) => c.kraj || "")
+      ),
+    [allConcerts]
+  );
 
   const eventGroups = useMemo(() => {
     const map: Record<
@@ -149,6 +190,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         miejsce: string;
         crews: Set<string>;
         artists: string[];
+        concerts: Concert[];
         sample: Concert;
         kind: ConcertKind;
       }
@@ -167,6 +209,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           miejsce: c.miejsce,
           crews: new Set(),
           artists: [],
+          concerts: [],
           sample: c,
           kind: cKind,
         };
@@ -175,9 +218,109 @@ export const EventsView: React.FC<EventsViewProps> = ({
       }
       if (c.z_kim) map[key].crews.add(c.z_kim);
       map[key].artists.push(c.artysta);
+      map[key].concerts.push(c);
     });
     return Object.values(map).sort((a, b) => (b.data || "").localeCompare(a.data || ""));
   }, [filteredConcerts, eventsMeta, allConcerts]);
+
+  const visibleEventGroups = useMemo(() => {
+    if (eventKindFilter === "all") return eventGroups;
+    return eventGroups.filter((g) => g.kind === eventKindFilter);
+  }, [eventGroups, eventKindFilter]);
+
+  const visibleConcertsList = useMemo(() => {
+    const list = filteredConcerts
+      .filter(
+        (c) => !selectedEventKey || `${c.event || "Koncert"}|${c.rok || "?"}` === selectedEventKey
+      )
+      .filter(
+        (c) =>
+          concertKindFilter === "all" ||
+          getConcertKind(c, undefined, eventsMeta, allConcerts) === concertKindFilter
+      );
+
+    return [...list].sort((a, b) => {
+      if (concertSort === "artist") {
+        return (a.artysta || "").localeCompare(b.artysta || "", "pl");
+      }
+      const da = `${a.data || a.rok || ""} ${a.godzina || ""}`;
+      const db = `${b.data || b.rok || ""} ${b.godzina || ""}`;
+      return concertSort === "oldest" ? da.localeCompare(db) : db.localeCompare(da);
+    });
+  }, [filteredConcerts, selectedEventKey, concertKindFilter, concertSort, eventsMeta, allConcerts]);
+
+  const openedGroup = useMemo(
+    () => (openedEventKey ? eventGroups.find((g) => g.key === openedEventKey) || null : null),
+    [openedEventKey, eventGroups]
+  );
+
+  const openEventDetails = (group: (typeof eventGroups)[number], startInEditMode = false) => {
+    setOpenedEventKey(group.key);
+    setEditingEventMode(startInEditMode);
+    setEventEditDraft({
+      event: group.event || "",
+      rok: group.rok ? String(group.rok) : "",
+      miejsce: group.miejsce || "",
+      miasto: group.miasto || "",
+      kraj: group.kraj || "Polska",
+      z_kim: [...group.crews].join(", "),
+      kind: group.kind,
+    });
+  };
+
+  const handleSaveBulkEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openedGroup || !eventEditDraft) return;
+    const cleanEvent = eventEditDraft.event.trim() || openedGroup.event;
+    const parsedYear = parseInt(eventEditDraft.rok, 10) || openedGroup.rok || null;
+    const payload: BulkEventUpdatePayload = {
+      event: cleanEvent,
+      rok: parsedYear,
+      miejsce: eventEditDraft.miejsce.trim(),
+      miasto: eventEditDraft.miasto.trim(),
+      kraj: eventEditDraft.kraj.trim() || "Polska",
+      z_kim: eventEditDraft.z_kim.trim(),
+      kind: eventEditDraft.kind,
+    };
+
+    setSavingEventEdit(true);
+    try {
+      openedGroup.concerts.forEach((c) => {
+        saveConcertKindLocal(
+          { ...c, event: payload.event, rok: payload.rok, miasto: payload.miasto },
+          payload.kind
+        );
+      });
+
+      if (onBulkUpdateEvent) {
+        await onBulkUpdateEvent(openedGroup.key, openedGroup.concerts, payload);
+      } else if (onSaveConcert) {
+        const kindLabel = kindToLabel(payload.kind);
+        for (const c of openedGroup.concerts) {
+          const { id, ...rest } = c;
+          await onSaveConcert(
+            {
+              ...rest,
+              event: payload.event,
+              rok: payload.rok,
+              miejsce: payload.miejsce,
+              miasto: payload.miasto,
+              kraj: payload.kraj,
+              z_kim: payload.z_kim || rest.z_kim,
+              podgatunek: kindLabel,
+            },
+            id
+          );
+        }
+      }
+
+      const nextKey = `${payload.event || "Koncert"}|${payload.rok || "?"}`;
+      setOpenedEventKey(nextKey);
+      setEditingEventMode(false);
+    } finally {
+      setSavingEventEdit(false);
+    }
+  };
 
   const crewProfiles = useMemo(() => {
     const home = settings.hometown_coords || [52.4064, 16.9252];
@@ -212,40 +355,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return Object.values(crews).sort((a, b) => b.count - a.count);
   }, [allConcerts, settings.hometown_coords, cityCoords]);
 
-  const clashAnalysis = useMemo(() => {
-    const items = clashSlots.map((s, idx) => ({
-      ...s,
-      idx,
-      sMin: timeToMins(s.start),
-      eMin: timeToMins(s.end),
-    }));
-    const conflicts = new Set<number>();
-    for (let i = 0; i < items.length; i++) {
-      for (let j = i + 1; j < items.length; j++) {
-        if (
-          items[i].sMin != null &&
-          items[i].eMin != null &&
-          items[j].sMin != null &&
-          items[j].eMin != null &&
-          Math.max(items[i].sMin!, items[j].sMin!) < Math.min(items[i].eMin!, items[j].eMin!)
-        ) {
-          conflicts.add(i);
-          conflicts.add(j);
-        }
-      }
-    }
-    return { items, conflicts };
-  }, [clashSlots]);
-
-  const toggleExpand = (k: string) => {
-    setExpandedLineups((prev) => {
-      const n = new Set(prev);
-      if (n.has(k)) n.delete(k);
-      else n.add(k);
-      return n;
-    });
-  };
-
   const handleToggleRowKind = async (c: Concert) => {
     if (!onSaveConcert || savingKindId === c.id) return;
     setSavingKindId(c.id);
@@ -268,21 +377,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
   ) => {
     e.stopPropagation();
     if (!onUpdateMediaVisibility) return;
-    const next = nextVisibility(current);
-    await onUpdateMediaVisibility(eventKey, idx, next);
+    await onUpdateMediaVisibility(eventKey, idx, nextVisibility(current));
   };
 
-  const tabOptions: { id: "cards" | "concerts" | "crew" | "clash"; label: string }[] = isPublicView
-    ? [{ id: "cards", label: `Karty Eventów (${eventGroups.length})` }]
-    : [
-        { id: "cards", label: `Karty Eventów (${eventGroups.length})` },
-        { id: "concerts", label: "Baza koncertów" },
-        { id: "crew", label: `Ekipa (${crewProfiles.length})` },
-        { id: "clash", label: "Clashfinder" },
-      ];
+  const openedMeta = openedGroup
+    ? eventsMeta[openedGroup.key] || { poster: "", photos: [], lineup: [] }
+    : null;
+  const openedMedia = (openedMeta?.photos || []) as ExtendedMediaItem[];
+  const openedUnseen = useMemo(() => {
+    if (!openedGroup || !openedMeta) return [];
+    const seen = new Set(openedGroup.artists.map((a) => a.toLowerCase()));
+    return (openedMeta.lineup || []).filter((a) => !seen.has(a.toLowerCase()));
+  }, [openedGroup, openedMeta]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-6">
       <input
         ref={mediaInputRef}
         type="file"
@@ -311,149 +420,231 @@ export const EventsView: React.FC<EventsViewProps> = ({
         }}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedControl
-          layoutGroup="events-subtabs"
-          value={subTab}
-          onChange={(val) => setSubTab(val as "cards" | "concerts" | "crew" | "clash")}
-          options={tabOptions}
-        />
-
-        {focusedEventKey && onClearFocusedEvent && (
-          <button type="button" onClick={onClearFocusedEvent} className="fl-btn !text-xs">
-            Wyczyść podświetlenie eventu ×
-          </button>
-        )}
-      </div>
-
-      {/* Domyślna widoczność dla nowo dodawanych zdjęć i filmów */}
-      {subTab === "cards" && !isPublicView && (
-        <div className="fl-surface flex flex-col gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-xs">
-            <span className="font-semibold text-[var(--text)]">
-              Domyślna widoczność nowych zdjęć i filmów
-            </span>
-            <span className="ml-1.5 text-[var(--text-muted)]">
-              (możesz ją też zmienić osobno dla każdego pliku)
-            </span>
-          </div>
-          <div className="w-full sm:w-72">
-            <VisibilityPicker compact value={uploadVisibility} onChange={setUploadVisibility} />
-          </div>
+      {/* 1. Przejrzysty, 1-liniowy przełącznik 3 zakładek */}
+      {!isPublicView && (
+        <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
+          {(
+            [
+              { id: "cards", label: "Eventy", count: eventGroups.length, icon: <IconTicket size={15} /> },
+              { id: "concerts", label: "Koncerty", count: filteredConcerts.length, icon: <IconMusic size={15} /> },
+              { id: "crew", label: "Ekipa", count: crewProfiles.length, icon: <IconUsers size={15} /> },
+            ] as const
+          ).map((tab) => {
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubTab(tab.id)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition-all ${
+                  active
+                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-sm"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                }`}
+              >
+                <span className="shrink-0">{tab.icon}</span>
+                <span className="truncate">{tab.label}</span>
+                <span
+                  className={`tabular-nums rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                    active ? "bg-black/20 text-current" : "bg-[var(--surface-2)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 
+      {focusedEventKey && onClearFocusedEvent && (
+        <div className="flex justify-end">
+          <button type="button" onClick={onClearFocusedEvent} className="fl-btn !py-1 !text-xs">
+            Wyczyść podświetlenie eventu ×
+          </button>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ZAKŁADKA 1: KARTY EVENTÓW (czyste, klikalne karty bez przeładowania) */}
+      {/* =================================================================== */}
       {subTab === "cards" && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {eventGroups.map((g) => {
-            const meta = eventsMeta[g.key] || { poster: "", photos: [], lineup: [] };
-            const mediaList = (meta.photos || []) as ExtendedMediaItem[];
-            const seenLower = new Set(g.artists.map((a) => a.toLowerCase()));
-            const fullL = meta.lineup || [];
-            const unseen = fullL.filter((a) => !seenLower.has(a.toLowerCase()));
-            const isExp = expandedLineups.has(g.key);
-            const isFocused = focusedEventKey === g.key;
-            const isFest = g.kind === "festival";
-            const expSum = tripExpenses
-              .filter((x) => x.event_key === g.key)
-              .reduce((s, x) => s + Number(x.amount_pln || 0), 0);
+        <div className="space-y-3">
+          {/* Pasek szybkiego filtra rodzaju */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
+              {(
+                [
+                  { id: "all", label: `Wszystkie (${eventGroups.length})` },
+                  {
+                    id: "festival",
+                    label: `Festiwale (${eventGroups.filter((g) => g.kind === "festival").length})`,
+                  },
+                  {
+                    id: "solo",
+                    label: `Solowe (${eventGroups.filter((g) => g.kind === "solo").length})`,
+                  },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setEventKindFilter(pill.id)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                    eventKindFilter === pill.id
+                      ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+            <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
+              Kliknij kartę, aby otworzyć szczegóły, media i edycję
+            </span>
+          </div>
 
-            return (
-              <div
-                id={`event-card-${g.key}`}
-                key={g.key}
-                className={`fl-surface flex flex-col justify-between gap-3 rounded-2xl border bg-[var(--surface)] p-4 transition-colors ${
-                  isFocused
-                    ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
-                    : "border-[var(--border)]"
-                }`}
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-display text-base font-extrabold leading-tight">{g.event}</h3>
-                    <div className="flex flex-shrink-0 items-center gap-1.5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                          isFest
-                            ? "border-[var(--accent)] bg-[var(--surface-2)] text-[var(--accent)]"
-                            : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {isFest ? <IconSparkles size={10} /> : <IconMusic size={10} />}
-                        {isFest ? "Festiwal" : "Solowy"}
-                      </span>
-                      <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[var(--accent)]">
-                        {g.rok}
-                      </span>
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+            {visibleEventGroups.map((g) => {
+              const meta = eventsMeta[g.key] || { poster: "", photos: [], lineup: [] };
+              const mediaList = (meta.photos || []) as ExtendedMediaItem[];
+              const fullL = meta.lineup || [];
+              const isFocused = focusedEventKey === g.key;
+              const isFest = g.kind === "festival";
+              const expSum = tripExpenses
+                .filter((x) => x.event_key === g.key)
+                .reduce((s, x) => s + Number(x.amount_pln || 0), 0);
+              const lineupPct = fullL.length
+                ? Math.min(100, Math.round((g.artists.length / fullL.length) * 100))
+                : 0;
+
+              return (
+                <article
+                  id={`event-card-${g.key}`}
+                  key={g.key}
+                  onClick={() => openEventDetails(g, false)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === "Enter" && openEventDetails(g, false)}
+                  className={`fl-surface group flex cursor-pointer flex-col justify-between gap-3.5 rounded-2xl border bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] ${
+                    isFocused
+                      ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
+                      : "border-[var(--border)]"
+                  }`}
+                >
+                  <div className="space-y-3">
+                    {/* Nagłówek karty: Plakat/Ikona + Tytuł + Rok/Rodzaj */}
+                    <div className="flex items-start gap-3">
+                      {meta.poster ? (
+                        <img
+                          src={meta.poster}
+                          alt={g.event}
+                          className="h-14 w-11 shrink-0 rounded-xl border border-[var(--border)] object-cover"
+                        />
+                      ) : (
+                        <div
+                          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl border ${
+                            isFest
+                              ? "border-[var(--accent)]/40 bg-[var(--accent)]/12 text-[var(--accent)]"
+                              : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {isFest ? <IconSparkles size={20} /> : <IconMusic size={20} />}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="font-display text-base font-extrabold leading-tight group-hover:text-[var(--accent)]">
+                            {g.event}
+                          </h3>
+                          <span className="shrink-0 rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[var(--accent)]">
+                            {g.rok || "—"}
+                          </span>
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <IconMapPin size={12} className="shrink-0" />
+                            {g.miejsce ? `${g.miejsce} · ` : ""}
+                            {g.miasto || "—"}
+                          </span>
+                          <span className="opacity-40">•</span>
+                          <span className="text-[11px] font-medium">
+                            {isFest ? "Festiwal" : "Solowy"}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {g.miejsce || "—"} • {g.miasto || "—"}, {g.kraj}
                     {!isPublicView && (
                       <FriendOverlapBadge
                         friends={matchPastFriends(friendsOverlap, g.event, g.rok)}
                         prefix="Byli też"
                       />
                     )}
-                    {g.crews.size > 0 && !isPublicView && (
-                      <div className="mt-1">
-                        Ekipa: <strong className="text-[var(--text)]">{[...g.crews].join(", ")}</strong>
-                      </div>
-                    )}
-                  </div>
 
-                  {meta.poster && (
-                    <div
-                      onClick={() =>
-                        setLightbox({
-                          url: meta.poster!,
-                          title: `Plakat: ${g.event}`,
-                          isVideo: false,
-                        })
-                      }
-                      className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2"
-                    >
-                      <img src={meta.poster} alt={g.event} className="h-14 w-10 rounded-lg object-cover" />
-                      <div className="flex-1 text-xs">
-                        <div className="font-semibold">Plakat z line-upem</div>
-                        <div className="text-[11px] text-[var(--text-muted)]">Kliknij, aby powiększyć</div>
+                    {/* Widziani artyści (kompaktowe pigułki) */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                        <span>
+                          Artyści: <strong className="text-[var(--text)]">{g.artists.length}</strong>
+                          {fullL.length > 0 ? ` / ${fullL.length}` : ""}
+                        </span>
+                        {g.crews.size > 0 && !isPublicView && (
+                          <span className="max-w-[55%] truncate">
+                            z <strong className="text-[var(--text)]">{[...g.crews].join(", ")}</strong>
+                          </span>
+                        )}
                       </div>
-                      {!isPublicView && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRemovePoster(g.key);
-                          }}
-                          className="fl-btn fl-btn-danger !p-1"
-                        >
-                          <IconTrash size={13} stroke={1.75} />
-                        </button>
+
+                      {fullL.length > 0 && (
+                        <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)]"
+                            style={{ width: `${lineupPct}%` }}
+                          />
+                        </div>
                       )}
-                    </div>
-                  )}
 
-                  {/* Galeria zdjęć i filmów z indywidualną widocznością */}
-                  {mediaList.length > 0 && (
-                    <div className="flex gap-2.5 overflow-x-auto pb-1">
-                      {mediaList.map((ph, idx) => {
-                        const isVid = isVideoMedia(ph);
-                        const vis = normalizeVisibility(ph.visibility);
-                        return (
-                          <div key={idx} className="flex flex-shrink-0 flex-col items-center gap-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        {g.artists.slice(0, 5).map((a, i) => (
+                          <span
+                            key={`${a}-${i}`}
+                            className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] font-semibold"
+                          >
+                            {a}
+                          </span>
+                        ))}
+                        {g.artists.length > 5 && (
+                          <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
+                            +{g.artists.length - 5}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Miniatury zdjęć/filmów jeśli istnieją */}
+                    {mediaList.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        {mediaList.slice(0, 4).map((ph, idx) => {
+                          const isVid = isVideoMedia(ph);
+                          return (
                             <div
-                              onClick={() =>
+                              key={idx}
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setLightbox({
                                   url: ph.url,
                                   title: `${g.event} • ${isVid ? "Film" : "Zdjęcie"} ${idx + 1}`,
                                   isVideo: isVid,
                                   eventKey: g.key,
                                   photoIdx: idx,
-                                  visibility: vis,
-                                })
-                              }
-                              className="relative h-16 w-16 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                                  visibility: normalizeVisibility(ph.visibility),
+                                });
+                              }}
+                              className="relative h-12 w-12 overflow-hidden rounded-lg border border-[var(--border)] bg-black/40"
                             >
                               {isVid ? (
                                 <>
@@ -465,7 +656,613 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                     className="h-full w-full object-cover"
                                   />
                                   <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
-                                    <IconPlayerPlay size={18} />
+                                    <IconPlayerPlay size={14} />
+                                  </span>
+                                </>
+                              ) : (
+                                <img src={ph.url} alt="" className="h-full w-full object-cover" />
+                              )}
+                            </div>
+                          );
+                        })}
+                        {mediaList.length > 4 && (
+                          <span className="grid h-12 w-12 place-items-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] font-mono text-xs font-bold text-[var(--text-muted)]">
+                            +{mediaList.length - 4}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Czysta, minimalistyczna stopka karty */}
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px]">
+                    <div className="flex items-center gap-2.5 text-[var(--text-muted)]">
+                      {mediaList.length > 0 && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <IconPhoto size={13} /> {mediaList.length}
+                        </span>
+                      )}
+                      {expSum > 0 && !isPublicView && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <IconReceipt size={13} /> {expSum} zł
+                        </span>
+                      )}
+                      {mediaList.length === 0 && expSum === 0 && (
+                        <span className="font-mono">{g.data || g.rok}</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {!isPublicView && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEventDetails(g, true);
+                          }}
+                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                          title="Edytuj dane eventu"
+                        >
+                          Edytuj
+                        </button>
+                      )}
+                      <span className="inline-flex items-center gap-0.5 font-semibold text-[var(--accent)]">
+                        Szczegóły <IconChevronRight size={14} />
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ZAKŁADKA 2: BAZA KONCERTÓW (nowoczesna lista kart — zero scrolla X) */}
+      {/* =================================================================== */}
+      {subTab === "concerts" && !isPublicView && (
+        <div className="space-y-3">
+          {/* Intuicyjny pasek filtrów */}
+          <div className="fl-surface space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] p-1">
+                {(
+                  [
+                    { id: "all", label: "Wszystkie" },
+                    { id: "festival", label: "Festiwale" },
+                    { id: "solo", label: "Solowe" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setConcertKindFilter(p.id)}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                      concertKindFilter === p.id
+                        ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                Wyników: <strong className="text-[var(--text)]">{visibleConcertsList.length}</strong>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_180px]">
+              <select
+                className="fl-input w-full text-xs"
+                value={selectedEventKey}
+                onChange={(e) => setSelectedEventKey(e.target.value)}
+              >
+                <option value="">Wszystkie eventy ({eventGroups.length})</option>
+                {eventGroups.map((g) => (
+                  <option key={g.key} value={g.key}>
+                    {g.event} ({g.rok})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="fl-input w-full text-xs"
+                value={concertSort}
+                onChange={(e) => setConcertSort(e.target.value as "newest" | "oldest" | "artist")}
+              >
+                <option value="newest">Sortuj: Najnowsze</option>
+                <option value="oldest">Sortuj: Najstarsze</option>
+                <option value="artist">Sortuj: Artysta A–Z</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Karty koncertów */}
+          {visibleConcertsList.length === 0 ? (
+            <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--text-muted)]">
+              Brak koncertów dla wybranych kryteriów.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {visibleConcertsList.map((c) => {
+                const kind = getConcertKind(c, undefined, eventsMeta, allConcerts);
+                const isFest = kind === "festival";
+                const vis = normalizeVisibility((c as any).visibility);
+                const cur = ((c as any).waluta || "PLN").toUpperCase();
+
+                return (
+                  <div
+                    key={c.id}
+                    className="fl-surface flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="truncate font-display text-sm font-extrabold">
+                            {c.artysta}
+                          </h4>
+                          {Number(c.ocena) > 0 && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-bold">
+                              {c.ocena} <IconStarFilled size={10} className="text-amber-400" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                          {c.event || "Koncert"}
+                          {c.scena ? ` • ${c.scena}` : ""}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!onSaveConcert || savingKindId === c.id}
+                        onClick={() => handleToggleRowKind(c)}
+                        title="Kliknij, aby przełączyć Solowy / Festiwal"
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                          isFest
+                            ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
+                            : "border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        {isFest ? <IconSparkles size={10} /> : <IconMusic size={10} />}
+                        {isFest ? "Festiwal" : "Solowy"}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <IconCalendarEvent size={12} />
+                        {c.data || c.rok}
+                        {c.godzina ? ` · ${c.godzina}` : ""}
+                      </span>
+                      {(c.miasto || c.miejsce) && (
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <IconMapPin size={12} />
+                          {c.miejsce ? `${c.miejsce}, ` : ""}
+                          {c.miasto}
+                        </span>
+                      )}
+                      {c.cena !== "" && c.cena != null && (
+                        <span className="font-mono font-semibold text-[var(--text)]">
+                          {c.cena} {cur}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <VisibilityBadge size="xs" value={vis} />
+                        {c.z_kim && (
+                          <span className="truncate text-[11px] text-[var(--text-muted)]">
+                            z {c.z_kim}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <a
+                          href={setlistSearchUrl(c)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="fl-btn !px-2 !py-1 !text-[10px]"
+                        >
+                          Setlist <IconExternalLink size={11} />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => onEditConcert(c)}
+                          className="fl-btn !p-1.5"
+                          title="Edytuj koncert"
+                        >
+                          <IconEdit size={13} stroke={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteConcert(c.id)}
+                          className="fl-btn fl-btn-danger !p-1.5"
+                          title="Usuń koncert"
+                        >
+                          <IconTrash size={13} stroke={1.75} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ZAKŁADKA 3: EKIPA (wizualne karty towarzyszy wyjazdów)               */}
+      {/* =================================================================== */}
+      {subTab === "crew" && !isPublicView && (
+        <div className="space-y-3">
+          {crewProfiles.length === 0 ? (
+            <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--text-muted)]">
+              Uzupełnij pole „Z kim?” przy swoich koncertach, aby zobaczyć statystyki wspólnych wyjazdów.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+              {crewProfiles.map((cr) => {
+                const favGenre = topEntry(cr.genres)[0] || "—";
+                const expSum = tripExpenses
+                  .filter((ex) => cr.events.has(ex.event_key))
+                  .reduce((s, x) => s + Number(x.amount_pln || 0), 0);
+                const initials = cr.name
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w[0] || "")
+                  .join("")
+                  .toUpperCase();
+
+                return (
+                  <div
+                    key={cr.name}
+                    className="fl-surface flex flex-col justify-between gap-3.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent)]/12 font-display text-sm font-extrabold text-[var(--accent)]">
+                          {initials || "EK"}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="truncate font-display text-base font-extrabold">{cr.name}</h4>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {cr.count} {cr.count === 1 ? "wspólny koncert" : "wspólnych koncertów"}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="tabular-nums shrink-0 rounded-full bg-[var(--surface-2)] px-2.5 py-1 font-mono text-xs font-extrabold text-[var(--accent)]">
+                        {cr.count}×
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                        <div className="tabular-nums font-display text-sm font-extrabold">
+                          {cr.events.size}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Eventy</div>
+                      </div>
+                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                        <div className="tabular-nums font-display text-sm font-extrabold">
+                          {cr.km.toLocaleString("pl-PL")}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">km razem</div>
+                      </div>
+                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                        <div className="truncate font-display text-xs font-extrabold leading-5">
+                          {favGenre}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>
+                      </div>
+                    </div>
+
+                    {expSum > 0 && (
+                      <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3 py-1.5 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                          <IconRoute size={13} /> Wspólne rozliczenia
+                        </span>
+                        <strong className="tabular-nums font-mono">{expSum.toFixed(0)} PLN</strong>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onFilterByCrew(cr.name)}
+                      className="fl-btn fl-btn-primary w-full justify-center !text-xs"
+                    >
+                      Zobacz wspólne koncerty <IconArrowUpRight size={14} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* SZUFLADA VAUL: PEŁNY PODGLĄD I EDYCJA WYBRANEGO EVENTU               */}
+      {/* =================================================================== */}
+      <BottomSheet
+        open={!!openedGroup}
+        onOpenChange={(o) => {
+          if (!o) {
+            setOpenedEventKey(null);
+            setEditingEventMode(false);
+          }
+        }}
+        title={openedGroup ? `${openedGroup.event} (${openedGroup.rok || "—"})` : "Wydarzenie"}
+        description={
+          openedGroup
+            ? `${openedGroup.miejsce ? `${openedGroup.miejsce} • ` : ""}${openedGroup.miasto || "—"}, ${openedGroup.kraj}`
+            : ""
+        }
+        maxWidthClass="max-w-2xl"
+      >
+        {openedGroup && openedMeta && (
+          <div className="space-y-4 pb-6">
+            {/* Główne akcje wydarzenia */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!isPublicView && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditingEventMode((v) => !v)}
+                    className={`fl-btn !px-3 !py-1.5 !text-xs ${editingEventMode ? "fl-btn-primary" : ""}`}
+                  >
+                    <IconEdit size={14} /> {editingEventMode ? "Zamknij edycję" : "Edytuj event"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      activeUploadKeyRef.current = openedGroup.key;
+                      mediaInputRef.current?.click();
+                    }}
+                    className="fl-btn !px-3 !py-1.5 !text-xs"
+                  >
+                    <IconVideo size={14} /> + Zdjęcia / Filmy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      activeUploadKeyRef.current = openedGroup.key;
+                      posterInputRef.current?.click();
+                    }}
+                    className="fl-btn !px-3 !py-1.5 !text-xs"
+                  >
+                    + Plakat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLineupEditKey(openedGroup.key);
+                      setLineupText((openedMeta.lineup || []).join("\n"));
+                    }}
+                    className="fl-btn !px-3 !py-1.5 !text-xs"
+                  >
+                    <IconListDetails size={14} /> Line-up
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSplitwise(openedGroup.key)}
+                    className="fl-btn !px-3 !py-1.5 !text-xs"
+                  >
+                    <IconReceipt size={14} /> Rozliczenie
+                  </button>
+                </>
+              )}
+              <a
+                href={setlistSearchUrl(openedGroup.sample)}
+                target="_blank"
+                rel="noreferrer"
+                className="fl-btn !px-3 !py-1.5 !text-xs"
+              >
+                Setlist.fm <IconExternalLink size={13} />
+              </a>
+            </div>
+
+            {/* Formularz grupowej edycji całego eventu */}
+            {editingEventMode && eventEditDraft && !isPublicView && (
+              <form
+                onSubmit={handleSaveBulkEvent}
+                className="space-y-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] p-4"
+              >
+                <div className="text-xs font-semibold text-[var(--text)]">
+                  Edycja całego wydarzenia (zaktualizuje wszystkie {openedGroup.concerts.length} koncerty)
+                </div>
+
+                <KindToggle
+                  variant="cards"
+                  value={eventEditDraft.kind}
+                  onChange={(kind) => setEventEditDraft((d) => (d ? { ...d, kind } : d))}
+                />
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                      Nazwa eventu / festiwalu *
+                    </label>
+                    <input
+                      required
+                      className="fl-input w-full text-xs"
+                      value={eventEditDraft.event}
+                      onChange={(e) =>
+                        setEventEditDraft((d) => (d ? { ...d, event: e.target.value } : d))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Rok</label>
+                    <input
+                      type="number"
+                      min={1990}
+                      max={2100}
+                      className="fl-input w-full text-xs"
+                      value={eventEditDraft.rok}
+                      onChange={(e) =>
+                        setEventEditDraft((d) => (d ? { ...d, rok: e.target.value } : d))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                      Miejsce / Klub / Lotnisko
+                    </label>
+                    <input
+                      className="fl-input w-full text-xs"
+                      value={eventEditDraft.miejsce}
+                      onChange={(e) =>
+                        setEventEditDraft((d) => (d ? { ...d, miejsce: e.target.value } : d))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Miasto</label>
+                    <input
+                      className="fl-input w-full text-xs"
+                      value={eventEditDraft.miasto}
+                      onChange={(e) =>
+                        setEventEditDraft((d) => (d ? { ...d, miasto: e.target.value } : d))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Kraj</label>
+                    <ComboSelect
+                      value={eventEditDraft.kraj}
+                      onChange={(val) =>
+                        setEventEditDraft((d) => (d ? { ...d, kraj: val } : d))
+                      }
+                      options={countryOptions}
+                      placeholder="Wybierz kraj"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Ekipa (Z kim?)</label>
+                    <input
+                      className="fl-input w-full text-xs"
+                      value={eventEditDraft.z_kim}
+                      onChange={(e) =>
+                        setEventEditDraft((d) => (d ? { ...d, z_kim: e.target.value } : d))
+                      }
+                      placeholder="np. Oliwki & Klopstegi"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingEventMode(false)}
+                    className="fl-btn !text-xs"
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEventEdit}
+                    className="fl-btn fl-btn-primary !text-xs"
+                  >
+                    <IconCheck size={14} />
+                    {savingEventEdit ? "Zapisywanie..." : "Zapisz zmiany eventu"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Widoczność nowo wgrywanych zdjęć i filmów (kompaktowo wewnątrz eventu) */}
+            {!isPublicView && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
+                <VisibilityPicker
+                  compact
+                  label="Domyślna widoczność nowo dodawanych zdjęć i filmów:"
+                  value={uploadVisibility}
+                  onChange={setUploadVisibility}
+                />
+              </div>
+            )}
+
+            {/* Plakat i galeria mediów */}
+            {(openedMeta.poster || openedMedia.length > 0) && (
+              <div className="space-y-3">
+                {openedMeta.poster && (
+                  <div
+                    onClick={() =>
+                      setLightbox({
+                        url: openedMeta.poster!,
+                        title: `Plakat: ${openedGroup.event}`,
+                        isVideo: false,
+                      })
+                    }
+                    className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5"
+                  >
+                    <img
+                      src={openedMeta.poster}
+                      alt={openedGroup.event}
+                      className="h-16 w-12 rounded-lg object-cover"
+                    />
+                    <div className="flex-1 text-xs">
+                      <div className="font-semibold">Plakat wydarzenia</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">Kliknij, aby powiększyć</div>
+                    </div>
+                    {!isPublicView && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemovePoster(openedGroup.key);
+                        }}
+                        className="fl-btn fl-btn-danger !p-1.5"
+                        title="Usuń plakat"
+                      >
+                        <IconTrash size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {openedMedia.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">
+                      Zdjęcia i filmy ({openedMedia.length})
+                    </div>
+                    <div className="flex gap-2.5 overflow-x-auto pb-1">
+                      {openedMedia.map((ph, idx) => {
+                        const isVid = isVideoMedia(ph);
+                        const vis = normalizeVisibility(ph.visibility);
+                        return (
+                          <div key={idx} className="flex flex-shrink-0 flex-col items-center gap-1">
+                            <div
+                              onClick={() =>
+                                setLightbox({
+                                  url: ph.url,
+                                  title: `${openedGroup.event} • ${isVid ? "Film" : "Zdjęcie"} ${idx + 1}`,
+                                  isVideo: isVid,
+                                  eventKey: openedGroup.key,
+                                  photoIdx: idx,
+                                  visibility: vis,
+                                })
+                              }
+                              className="relative h-20 w-20 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                            >
+                              {isVid ? (
+                                <>
+                                  <video
+                                    src={ph.url}
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                    className="h-full w-full object-cover"
+                                  />
+                                  <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                                    <IconPlayerPlay size={20} />
                                   </span>
                                 </>
                               ) : (
@@ -477,7 +1274,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onRemovePhoto(g.key, idx);
+                                    onRemovePhoto(openedGroup.key, idx);
                                   }}
                                   className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-red-500 text-[10px] text-white"
                                   title="Usuń plik"
@@ -491,374 +1288,131 @@ export const EventsView: React.FC<EventsViewProps> = ({
                               <VisibilityBadge
                                 size="xs"
                                 value={vis}
-                                title="Kliknij, aby zmienić widoczność tego pliku"
-                                onClick={(e) => handleCycleMediaVis(g.key, idx, vis, e)}
+                                onClick={(e) => handleCycleMediaVis(openedGroup.key, idx, vis, e)}
                               />
                             )}
                           </div>
                         );
                       })}
                     </div>
-                  )}
-
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] text-[var(--text-muted)]">
-                      <span>
-                        Widziani: <strong className="text-[var(--text)]">{g.artists.length}</strong>
-                        {fullL.length > 0 ? ` / ${fullL.length}` : ""}
-                      </span>
-                      {unseen.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(g.key)}
-                          className="font-semibold text-[var(--accent)] hover:underline"
-                        >
-                          {isExp ? "Zwiń" : `Line-up (+${unseen.length})`}
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {g.artists.map((a, i) => (
-                        <span
-                          key={`${a}-${i}`}
-                          className="rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] font-semibold"
-                        >
-                          {a}
-                        </span>
-                      ))}
-                      {isExp &&
-                        unseen.map((a) => (
-                          <button
-                            key={a}
-                            type="button"
-                            disabled={isPublicView}
-                            onClick={() => !isPublicView && onQuickAddFromLineup(g.key, a)}
-                            className="rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:border-solid hover:text-[var(--text)]"
-                          >
-                            + {a}
-                          </button>
-                        ))}
-                    </div>
                   </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-3">
-                  <a
-                    href={setlistSearchUrl(g.sample)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                  >
-                    Setlist.fm <IconExternalLink size={12} stroke={1.75} />
-                  </a>
-                  {!isPublicView && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedEventKey(g.key);
-                          setSubTab("concerts");
-                        }}
-                        className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                      >
-                        Lista ({g.artists.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          activeUploadKeyRef.current = g.key;
-                          mediaInputRef.current?.click();
-                        }}
-                        className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                      >
-                        <IconVideo size={12} stroke={1.75} /> Zdjęcia / Filmy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          activeUploadKeyRef.current = g.key;
-                          posterInputRef.current?.click();
-                        }}
-                        className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                      >
-                        Plakat
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLineupEditKey(g.key);
-                          setLineupText((meta.lineup || []).join("\n"));
-                        }}
-                        className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                      >
-                        <IconListDetails size={12} stroke={1.75} /> Line-up
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenSplitwise(g.key)}
-                        className="fl-btn !px-2.5 !py-1 !text-[11px]"
-                      >
-                        <IconReceipt size={12} stroke={1.75} /> Rozliczenie{expSum > 0 ? ` (${expSum} zł)` : ""}
-                      </button>
-                    </>
-                  )}
-                </div>
+                )}
               </div>
-            );
-          })}
-        </div>
-      )}
+            )}
 
-      {subTab === "concerts" && !isPublicView && (
-        <div className="fl-surface space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="flex flex-wrap gap-2">
-            <select
-              className="fl-input w-full sm:max-w-md"
-              value={selectedEventKey}
-              onChange={(e) => setSelectedEventKey(e.target.value)}
-            >
-              <option value="">Wszystkie eventy ({eventGroups.length})</option>
-              {eventGroups.map((g) => (
-                <option key={g.key} value={g.key}>
-                  {g.event} ({g.rok})
-                </option>
-              ))}
-            </select>
-
-            <select
-              className="fl-input w-full sm:max-w-xs"
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value as "all" | "festival" | "solo")}
-            >
-              <option value="all">Wszystkie rodzaje (Solowe + Festiwale)</option>
-              <option value="festival">Tylko festiwale</option>
-              <option value="solo">Tylko koncerty solowe</option>
-            </select>
-          </div>
-
-          <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left text-[11px] font-semibold text-[var(--text-muted)]">
-                  <th className="px-3 py-2">Data</th>
-                  <th className="px-3 py-2">Artysta</th>
-                  <th className="px-3 py-2">Rodzaj</th>
-                  <th className="px-3 py-2">Event</th>
-                  <th className="px-3 py-2">Scena / Miejsce</th>
-                  <th className="px-3 py-2">Akcje</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredConcerts
-                  .filter(
-                    (c) => !selectedEventKey || `${c.event || "Koncert"}|${c.rok || "?"}` === selectedEventKey
+            {/* Lista wszystkich koncertów widzianych na tym evencie */}
+            <div>
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-display font-bold">
+                  Koncerty na tym wydarzeniu ({openedGroup.concerts.length})
+                </span>
+                {!isPublicView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenedEventKey(null);
+                      onQuickAddFromLineup(openedGroup.key, "");
+                    }}
+                    className="font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    + Dodaj artystę
+                  </button>
+                )}
+              </div>
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {[...openedGroup.concerts]
+                  .sort((a, b) =>
+                    `${a.data || ""} ${a.godzina || ""}`.localeCompare(`${b.data || ""} ${b.godzina || ""}`)
                   )
-                  .filter(
-                    (c) =>
-                      kindFilter === "all" ||
-                      getConcertKind(c, undefined, eventsMeta, allConcerts) === kindFilter
-                  )
-                  .map((c) => {
-                    const kind = getConcertKind(c, undefined, eventsMeta, allConcerts);
-                    const isFest = kind === "festival";
-                    return (
-                      <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]">
-                        <td className="whitespace-nowrap px-3 py-2 font-mono">
-                          {c.data} {c.godzina}
-                        </td>
-                        <td className="px-3 py-2 font-semibold">{c.artysta}</td>
-                        <td className="whitespace-nowrap px-3 py-2">
-                          <button
-                            type="button"
-                            disabled={!onSaveConcert || savingKindId === c.id}
-                            onClick={() => handleToggleRowKind(c)}
-                            title={
-                              onSaveConcert
-                                ? "Kliknij, aby przełączyć Solowy / Festiwal"
-                                : "Rodzaj wydarzenia"
-                            }
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                              isFest
-                                ? "border-[var(--accent)] bg-[var(--surface-2)] text-[var(--accent)]"
-                                : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                            }`}
-                          >
-                            {isFest ? <IconSparkles size={11} /> : <IconMusic size={11} />}
-                            {isFest ? "Festiwal" : "Solowy"}
-                          </button>
-                        </td>
-                        <td className="px-3 py-2">
-                          {c.event} ({c.rok})
-                        </td>
-                        <td className="px-3 py-2 text-[var(--text-muted)]">
-                          {c.scena ? `${c.scena} • ` : ""}
-                          {c.miejsce}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2">
-                          <div className="flex gap-1">
-                            <button type="button" onClick={() => onEditConcert(c)} className="fl-btn !p-1.5">
-                              <IconEdit size={13} stroke={1.75} />
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <span className="truncate">{c.artysta}</span>
+                          {Number(c.ocena) > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[11px]">
+                              {c.ocena} <IconStarFilled size={11} className="text-amber-400" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[var(--text-muted)]">
+                          <span className="inline-flex items-center gap-1 font-mono">
+                            <IconCalendarEvent size={12} /> {c.data || c.rok} {c.godzina}
+                          </span>
+                          {c.scena && (
+                            <span className="inline-flex items-center gap-1">
+                              <IconMapPin size={12} /> {c.scena}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <a
+                          href={setlistSearchUrl(c)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="fl-btn !px-2 !py-1 !text-[10px]"
+                        >
+                          Setlist
+                        </a>
+                        {!isPublicView && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenedEventKey(null);
+                                onEditConcert(c);
+                              }}
+                              className="fl-btn !p-1.5"
+                              title="Edytuj koncert"
+                            >
+                              <IconEdit size={13} />
                             </button>
                             <button
                               type="button"
                               onClick={() => onDeleteConcert(c.id)}
                               className="fl-btn fl-btn-danger !p-1.5"
+                              title="Usuń koncert"
                             >
-                              <IconTrash size={13} stroke={1.75} />
+                              <IconTrash size={13} />
                             </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {subTab === "crew" && !isPublicView && (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {crewProfiles.map((cr) => {
-            const favGenre = topEntry(cr.genres)[0];
-            const expSum = tripExpenses
-              .filter((ex) => cr.events.has(ex.event_key))
-              .reduce((s, x) => s + Number(x.amount_pln || 0), 0);
-            return (
-              <div
-                key={cr.name}
-                className="fl-surface flex flex-col justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-display text-base font-extrabold">{cr.name}</h4>
-                    <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[var(--accent)]">
-                      {cr.count} konc.
-                    </span>
-                  </div>
-                  <div className="mt-2 space-y-1 text-xs text-[var(--text-muted)]">
-                    <div>
-                      Eventy razem: <strong className="text-[var(--text)]">{cr.events.size}</strong> • Wspólne km:{" "}
-                      <strong className="text-[var(--text)]">{cr.km.toLocaleString("pl-PL")} km</strong>
-                    </div>
-                    <div>
-                      Ulubiony gatunek: <strong className="text-[var(--text)]">{favGenre}</strong>
-                    </div>
-                    {expSum > 0 && (
-                      <div>
-                        Splitwise razem: <strong className="text-[var(--text)]">{expSum.toFixed(2)} PLN</strong>
+                          </>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onFilterByCrew(cr.name)}
-                  className="fl-btn fl-btn-primary w-full !text-xs"
-                >
-                  Pokaż wspólne koncerty
-                </button>
+                    </div>
+                  ))}
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
 
-      {subTab === "clash" && !isPublicView && (
-        <div className="fl-surface space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <p className="text-xs text-[var(--text-muted)]">
-            Dodawaj godziny występów — nakładające się sloty zostaną automatycznie oznaczone jako konflikt.
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!cfArtist.trim() || !cfStart.trim() || !cfEnd.trim()) return;
-              onAddClashSlot({
-                artist: cfArtist.trim(),
-                stage: cfStage.trim(),
-                start: cfStart.trim(),
-                end: cfEnd.trim(),
-              });
-              setCfArtist("");
-              setCfStage("");
-            }}
-            className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1fr_1fr_1fr_auto]"
-          >
-            <input
-              required
-              className="fl-input col-span-2 sm:col-span-1"
-              value={cfArtist}
-              onChange={(e) => setCfArtist(e.target.value)}
-              placeholder="Artysta"
-            />
-            <input
-              className="fl-input"
-              value={cfStage}
-              onChange={(e) => setCfStage(e.target.value)}
-              placeholder="Scena"
-            />
-            <input
-              required
-              className="fl-input"
-              value={cfStart}
-              onChange={(e) => setCfStart(e.target.value)}
-              placeholder="Start (21:00)"
-            />
-            <input
-              required
-              className="fl-input"
-              value={cfEnd}
-              onChange={(e) => setCfEnd(e.target.value)}
-              placeholder="Koniec (22:15)"
-            />
-            <button type="submit" className="fl-btn fl-btn-primary col-span-2 sm:col-span-1">
-              <IconPlus size={15} stroke={1.75} /> Dodaj
-            </button>
-          </form>
-
-          <div className="space-y-2">
-            {clashAnalysis.items.map((it) => {
-              const isClash = clashAnalysis.conflicts.has(it.idx);
-              return (
-                <div
-                  key={it.idx}
-                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${
-                    isClash
-                      ? "border-red-500/50 bg-red-500/10"
-                      : "border-[var(--border)] bg-[var(--surface-2)]"
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold">
-                      <span>{it.artist}</span>
-                      {isClash && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-red-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-red-400">
-                          <IconAlertTriangle size={11} /> KONFLIKT
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono text-xs text-[var(--text-muted)]">
-                      {it.start} – {it.end} • {it.stage || "Scena"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteClashSlot(it.idx)}
-                    className="fl-btn fl-btn-danger !p-1.5"
-                  >
-                    <IconTrash size={14} stroke={1.75} />
-                  </button>
+            {/* Pozostali artyści z line-upu do szybkiego dopisania */}
+            {openedUnseen.length > 0 && !isPublicView && (
+              <div>
+                <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">
+                  Pozostali z line-upu (kliknij, aby dodać do widzianych)
                 </div>
-              );
-            })}
-            {clashAnalysis.items.length === 0 && (
-              <div className="py-4 text-center text-xs text-[var(--text-muted)]">
-                Brak dodanych występów.
+                <div className="flex flex-wrap gap-1.5">
+                  {openedUnseen.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => {
+                        setOpenedEventKey(null);
+                        onQuickAddFromLineup(openedGroup.key, a);
+                      }}
+                      className="rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-solid hover:text-[var(--text)]"
+                    >
+                      + {a}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </BottomSheet>
 
       {/* Edytor Line-upu */}
       <BottomSheet
@@ -892,7 +1446,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   ),
                 ];
                 await onSaveLineup(lineupEditKey, list);
-                setExpandedLineups((prev) => new Set(prev).add(lineupEditKey));
                 setLineupEditKey(null);
               }}
               className="fl-btn fl-btn-primary"

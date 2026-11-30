@@ -348,8 +348,8 @@ export const ArtistDossierSheet: React.FC<ArtistDossierSheetProps> = ({
   return (
     <Drawer.Root open={!!artistName} onOpenChange={(o: boolean) => !o && onClose()}>
       <Drawer.Portal>
-        <Drawer.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
-        <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[90vh] max-w-2xl flex-col rounded-t-3xl border-t border-[var(--border)] bg-[var(--surface,#15151b)] text-[var(--text,#f5f5f7)] outline-none">
+        <Drawer.Overlay className="fixed inset-0 z-[1600] bg-black/70 backdrop-blur-sm" />
+        <Drawer.Content className="fixed inset-x-0 bottom-0 z-[1610] mx-auto flex max-h-[90vh] max-w-2xl flex-col rounded-t-3xl border-t border-[var(--border)] bg-[var(--surface,#15151b)] text-[var(--text,#f5f5f7)] outline-none">
           <div className="mx-auto mt-3 h-1.5 w-12 shrink-0 rounded-full bg-white/20" />
 
           <input
@@ -365,7 +365,7 @@ export const ArtistDossierSheet: React.FC<ArtistDossierSheetProps> = ({
             }}
           />
 
-          <div className="overflow-y-auto px-5 pb-8 pt-4">
+          <div className="overflow-y-auto px-5 pb-20 pt-4 sm:pb-10">
             <div className="flex items-start gap-4">
               <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]">
                 {meta?.image_url ? (

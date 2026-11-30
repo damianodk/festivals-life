@@ -21,8 +21,15 @@ import {
   nextVisibility,
   normalizeVisibility,
 } from "../lib/socialPhase3";
+import {
+  COUNTRIES_LIST,
+  CURRENCIES_LIST,
+  MUSIC_GENRES,
+  mergeUniqueOptions,
+} from "../lib/catalogs";
 import { KindToggle, SegmentedControl } from "./ui/SmoothControls";
 import { VisibilityBadge, VisibilityPicker } from "./ui/VisibilityPicker";
+import { ComboSelect } from "./ui/ComboSelect";
 
 interface AddViewProps {
   subTab: "concert" | "upcoming" | "database";
@@ -32,18 +39,20 @@ interface AddViewProps {
   eventsMeta: Record<string, EventMeta>;
   artistsMetaCache: Record<string, ArtistMeta>;
   followingList?: PublicProfileSummary[];
+  defaultCurrency?: string;
+  defaultVisibility?: VisibilityLevel;
   editingConcert: Concert | null;
   prefillConcert: Partial<Concert> | null;
   onClearEditing: () => void;
   onSaveConcert: (
-    rec: Omit<Concert, "id"> & { visibility?: VisibilityLevel },
+    rec: Omit<Concert, "id"> & { visibility?: VisibilityLevel; waluta?: string },
     id?: number,
     taggedFriendIds?: string[]
   ) => Promise<void>;
   onDeleteConcert: (id: number) => Promise<void>;
   onEditConcert: (c: Concert) => void;
   onSaveUpcoming: (
-    item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel },
+    item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel; waluta?: string },
     ticketFile: File | null,
     hotel: string,
     transport: string
@@ -52,7 +61,18 @@ interface AddViewProps {
 
 const DAYS_PL = ["niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"];
 
-const emptyConcertForm = {
+function computeDateParts(dateStr: string): { rok: string; dzien: string } {
+  const m = String(dateStr || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return { rok: "", dzien: "" };
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(year, month, day, 12, 0, 0);
+  if (isNaN(d.getTime())) return { rok: "", dzien: "" };
+  return { rok: String(year), dzien: DAYS_PL[d.getDay()] };
+}
+
+const makeEmptyConcertForm = (defVis: VisibilityLevel, defCur: string) => ({
   event: "",
   rok: "",
   artysta: "",
@@ -70,11 +90,12 @@ const emptyConcertForm = {
   z_kim: "",
   ocena: 0,
   cena: "",
+  waluta: defCur || "PLN",
   uwagi: "",
-  visibility: "public" as VisibilityLevel,
-};
+  visibility: defVis || ("public" as VisibilityLevel),
+});
 
-const emptyUpcomingForm = {
+const makeEmptyUpcomingForm = (defVis: VisibilityLevel, defCur: string) => ({
   artysta: "",
   event: "",
   data: "",
@@ -88,11 +109,12 @@ const emptyUpcomingForm = {
   z_kim: "",
   status_biletu: "Kupiony",
   cena: "",
+  waluta: defCur || "PLN",
   hotel: "",
   transport: "",
   uwagi: "",
-  visibility: "public" as VisibilityLevel,
-};
+  visibility: defVis || ("public" as VisibilityLevel),
+});
 
 export const AddView: React.FC<AddViewProps> = ({
   subTab,
@@ -102,6 +124,8 @@ export const AddView: React.FC<AddViewProps> = ({
   eventsMeta,
   artistsMetaCache,
   followingList = [],
+  defaultCurrency = "PLN",
+  defaultVisibility = "public",
   editingConcert,
   prefillConcert,
   onClearEditing,
@@ -110,12 +134,12 @@ export const AddView: React.FC<AddViewProps> = ({
   onEditConcert,
   onSaveUpcoming,
 }) => {
-  const [form, setForm] = useState(emptyConcertForm);
+  const [form, setForm] = useState(() => makeEmptyConcertForm(defaultVisibility, defaultCurrency));
   const [concertKind, setConcertKind] = useState<ConcertKind>("solo");
   const [kindTouched, setKindTouched] = useState(false);
   const [taggedFriendIds, setTaggedFriendIds] = useState<string[]>([]);
 
-  const [upForm, setUpForm] = useState(emptyUpcomingForm);
+  const [upForm, setUpForm] = useState(() => makeEmptyUpcomingForm(defaultVisibility, defaultCurrency));
   const [upKind, setUpKind] = useState<ConcertKind>("solo");
   const [upKindTouched, setUpKindTouched] = useState(false);
 
@@ -124,18 +148,39 @@ export const AddView: React.FC<AddViewProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
 
+  // Zawsze synchronizuj dzień tygodnia i rok po zmianie daty koncertu
+  useEffect(() => {
+    if (!form.data) return;
+    const { rok, dzien } = computeDateParts(form.data);
+    if (!dzien) return;
+    setForm((prev) =>
+      prev.dzien === dzien && prev.rok === rok ? prev : { ...prev, rok, dzien }
+    );
+  }, [form.data]);
+
+  // Zawsze synchronizuj dzień tygodnia i rok po zmianie daty nadchodzącego wyjazdu
+  useEffect(() => {
+    if (!upForm.data) return;
+    const { rok, dzien } = computeDateParts(upForm.data);
+    if (!dzien) return;
+    setUpForm((prev) =>
+      prev.dzien === dzien && prev.rok === rok ? prev : { ...prev, rok, dzien }
+    );
+  }, [upForm.data]);
+
   useEffect(() => {
     if (editingConcert) {
       const detected = getConcertKind(editingConcert, undefined, eventsMeta, allConcerts);
+      const dp = computeDateParts(editingConcert.data || "");
       setConcertKind(detected);
       setKindTouched(true);
       setTaggedFriendIds([]);
       setForm({
         event: editingConcert.event || "",
-        rok: editingConcert.rok ? String(editingConcert.rok) : "",
+        rok: dp.rok || (editingConcert.rok ? String(editingConcert.rok) : ""),
         artysta: editingConcert.artysta || "",
         data: editingConcert.data || "",
-        dzien: editingConcert.dzien || "",
+        dzien: dp.dzien || editingConcert.dzien || "",
         godzina: editingConcert.godzina || "",
         scena: editingConcert.scena || "",
         miejsce: editingConcert.miejsce || "",
@@ -148,29 +193,55 @@ export const AddView: React.FC<AddViewProps> = ({
         z_kim: editingConcert.z_kim || "",
         ocena: editingConcert.ocena || 0,
         cena: editingConcert.cena != null ? String(editingConcert.cena) : "",
+        waluta: ((editingConcert as any).waluta || defaultCurrency || "PLN").toUpperCase(),
         uwagi: editingConcert.uwagi || "",
         visibility: normalizeVisibility((editingConcert as any).visibility),
       });
     } else if (prefillConcert) {
       const evName = prefillConcert.event || "";
       const detected = detectEventKindFromName(evName, eventsMeta, prefillConcert.rok);
+      const dp = computeDateParts(prefillConcert.data || "");
       setConcertKind(detected);
       setKindTouched(Boolean(evName));
       setTaggedFriendIds([]);
       setForm({
-        ...emptyConcertForm,
+        ...makeEmptyConcertForm(defaultVisibility, defaultCurrency),
         event: evName,
-        rok: prefillConcert.rok ? String(prefillConcert.rok) : "",
+        rok: dp.rok || (prefillConcert.rok ? String(prefillConcert.rok) : ""),
         artysta: prefillConcert.artysta || "",
         data: prefillConcert.data || "",
-        dzien: prefillConcert.dzien || "",
+        dzien: dp.dzien || prefillConcert.dzien || "",
         miejsce: prefillConcert.miejsce || "",
         miasto: prefillConcert.miasto || "",
         kraj: prefillConcert.kraj || "Polska",
         z_kim: prefillConcert.z_kim || "",
       });
     }
-  }, [editingConcert, prefillConcert, eventsMeta, allConcerts]);
+  }, [editingConcert, prefillConcert, eventsMeta, allConcerts, defaultCurrency, defaultVisibility]);
+
+  const uniqueVals = (field: keyof Concert) =>
+    [...new Set(allConcerts.map((c) => String(c[field] || "")).filter(Boolean))].sort();
+
+  const genreOptions = useMemo(
+    () => mergeUniqueOptions(MUSIC_GENRES, uniqueVals("gatunek")),
+    [allConcerts]
+  );
+
+  const countryOptions = useMemo(
+    () => mergeUniqueOptions(COUNTRIES_LIST, uniqueVals("kraj")),
+    [allConcerts]
+  );
+
+  const currencyOptions = useMemo(() => {
+    const custom = allConcerts
+      .map((c) => String((c as any).waluta || "").trim().toUpperCase())
+      .filter(Boolean);
+    const knownCodes = new Set(CURRENCIES_LIST.map((c) => c.code));
+    const extraOpts = [...new Set(custom)]
+      .filter((code) => !knownCodes.has(code))
+      .map((code) => ({ value: code, label: code }));
+    return [...CURRENCIES_LIST, ...extraOpts];
+  }, [allConcerts]);
 
   const suggestedConcertKind = useMemo(
     () => detectEventKindFromName(form.event, eventsMeta, form.rok),
@@ -194,12 +265,6 @@ export const AddView: React.FC<AddViewProps> = ({
       .forEach((k) => (eventsMeta[k].lineup || []).forEach((a) => set.add(a)));
     return [...set];
   }, [form.event, form.rok, eventsMeta]);
-
-  const autoDate = (dateStr: string) => {
-    const d = new Date(dateStr + "T12:00:00");
-    if (isNaN(d.getTime())) return { rok: "", dzien: "" };
-    return { rok: String(d.getFullYear()), dzien: DAYS_PL[d.getDay()] };
-  };
 
   const tryAutoGenre = (artistName: string) => {
     if (form.gatunek.trim()) return;
@@ -227,37 +292,39 @@ export const AddView: React.FC<AddViewProps> = ({
   const submitConcert = async (e: React.FormEvent) => {
     e.preventDefault();
     const kindLabel = kindToLabel(concertKind);
+    const dp = computeDateParts(form.data);
     const resolvedEvent =
       form.event.trim() ||
       (concertKind === "solo" && form.artysta.trim()
         ? `Koncert: ${form.artysta.trim()}`
         : kindLabel);
 
-    const payload: Omit<Concert, "id"> & { visibility?: VisibilityLevel } = {
-      rok: parseInt(form.rok, 10) || null,
+    const payload: Omit<Concert, "id"> & { visibility?: VisibilityLevel; waluta?: string } = {
+      rok: parseInt(dp.rok || form.rok, 10) || null,
       event: resolvedEvent,
       artysta: form.artysta.trim(),
       data: form.data || null,
-      dzien: form.dzien.trim(),
+      dzien: dp.dzien || form.dzien.trim(),
       godzina: form.godzina.trim(),
       scena: form.scena.trim(),
       miejsce: form.miejsce.trim(),
       miasto: form.miasto.trim(),
       district: form.district.trim(),
-      kraj: form.kraj.trim(),
+      kraj: form.kraj.trim() || "Polska",
       gatunek: form.gatunek.trim(),
       podgatunek: kindLabel,
       kto: form.kto.trim(),
       z_kim: form.z_kim.trim(),
       ocena: Number(form.ocena) || 0,
       cena: form.cena !== "" ? Number(form.cena) : null,
+      waluta: form.waluta.trim().toUpperCase() || defaultCurrency || "PLN",
       uwagi: form.uwagi.trim(),
       visibility: form.visibility,
     };
 
     saveConcertKindLocal({ ...payload, id: editingConcert?.id }, concertKind);
     await onSaveConcert(payload, editingConcert?.id, taggedFriendIds);
-    setForm(emptyConcertForm);
+    setForm(makeEmptyConcertForm(defaultVisibility, defaultCurrency));
     setConcertKind("solo");
     setKindTouched(false);
     setTaggedFriendIds([]);
@@ -266,6 +333,7 @@ export const AddView: React.FC<AddViewProps> = ({
 
   const submitUpcoming = async (e: React.FormEvent) => {
     e.preventDefault();
+    const dp = computeDateParts(upForm.data);
     const resolvedEvent =
       upForm.event.trim() ||
       (upKind === "solo" && upForm.artysta.trim()
@@ -274,19 +342,20 @@ export const AddView: React.FC<AddViewProps> = ({
 
     await onSaveUpcoming(
       {
-        rok: parseInt(upForm.rok, 10) || null,
+        rok: parseInt(dp.rok || upForm.rok, 10) || null,
         event: resolvedEvent,
         artysta: upForm.artysta.trim(),
         data: upForm.data || null,
-        dzien: upForm.dzien.trim(),
+        dzien: dp.dzien || upForm.dzien.trim(),
         godzina: upForm.godzina.trim(),
         miejsce: upForm.miejsce.trim(),
         miasto: upForm.miasto.trim(),
-        kraj: upForm.kraj.trim(),
+        kraj: upForm.kraj.trim() || "Polska",
         gatunek: upForm.gatunek.trim(),
         z_kim: upForm.z_kim.trim(),
         status_biletu: upForm.status_biletu,
         cena: upForm.cena !== "" ? Number(upForm.cena) : null,
+        waluta: upForm.waluta.trim().toUpperCase() || defaultCurrency || "PLN",
         ticket_file_path: "",
         uwagi: upForm.uwagi.trim(),
         visibility: upForm.visibility,
@@ -295,7 +364,7 @@ export const AddView: React.FC<AddViewProps> = ({
       upForm.hotel.trim(),
       upForm.transport.trim()
     );
-    setUpForm(emptyUpcomingForm);
+    setUpForm(makeEmptyUpcomingForm(defaultVisibility, defaultCurrency));
     setUpKind("solo");
     setUpKindTouched(false);
     setTicketFile(null);
@@ -349,9 +418,6 @@ export const AddView: React.FC<AddViewProps> = ({
     }
   };
 
-  const uniqueVals = (field: keyof Concert) =>
-    [...new Set(allConcerts.map((c) => String(c[field] || "")).filter(Boolean))].sort();
-
   return (
     <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
       <div className="mb-5 border-b border-[var(--border)] pb-3.5">
@@ -373,8 +439,6 @@ export const AddView: React.FC<AddViewProps> = ({
       <datalist id="dlArtysta">{uniqueVals("artysta").map((v) => <option key={v} value={v} />)}</datalist>
       <datalist id="dlEvent">{uniqueVals("event").map((v) => <option key={v} value={v} />)}</datalist>
       <datalist id="dlMiasto">{uniqueVals("miasto").map((v) => <option key={v} value={v} />)}</datalist>
-      <datalist id="dlKraj">{uniqueVals("kraj").map((v) => <option key={v} value={v} />)}</datalist>
-      <datalist id="dlGatunek">{uniqueVals("gatunek").map((v) => <option key={v} value={v} />)}</datalist>
       <datalist id="dlZKim">{uniqueVals("z_kim").map((v) => <option key={v} value={v} />)}</datalist>
 
       {subTab === "concert" && (
@@ -493,23 +557,26 @@ export const AddView: React.FC<AddViewProps> = ({
                 className="fl-input w-full"
                 value={form.data}
                 onChange={(e) => {
-                  const ad = autoDate(e.target.value);
-                  setForm({
-                    ...form,
-                    data: e.target.value,
-                    rok: ad.rok || form.rok,
-                    dzien: ad.dzien || form.dzien,
-                  });
+                  const val = e.target.value;
+                  const dp = computeDateParts(val);
+                  setForm((prev) => ({
+                    ...prev,
+                    data: val,
+                    rok: dp.rok || prev.rok,
+                    dzien: dp.dzien,
+                  }));
                 }}
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Dzień tygodnia</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                Dzień tygodnia (wyliczany automatycznie z daty)
+              </label>
               <input
-                className="fl-input w-full"
+                readOnly
+                className="fl-input w-full opacity-80"
                 value={form.dzien}
-                onChange={(e) => setForm({ ...form, dzien: e.target.value })}
-                placeholder="piątek"
+                placeholder="Wybierz datę powyżej"
               />
             </div>
             <div>
@@ -552,22 +619,21 @@ export const AddView: React.FC<AddViewProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Kraj *</label>
-              <input
+              <ComboSelect
                 required
-                list="dlKraj"
-                className="fl-input w-full"
                 value={form.kraj}
-                onChange={(e) => setForm({ ...form, kraj: e.target.value })}
+                onChange={(val) => setForm((f) => ({ ...f, kraj: val }))}
+                options={countryOptions}
+                placeholder="Wybierz z listy lub wpisz kraj"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Gatunek</label>
-              <input
-                list="dlGatunek"
-                className="fl-input w-full"
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Gatunek muzyczny</label>
+              <ComboSelect
                 value={form.gatunek}
-                onChange={(e) => setForm({ ...form, gatunek: e.target.value })}
-                placeholder="Hip-Hop/Rap"
+                onChange={(val) => setForm((f) => ({ ...f, gatunek: val }))}
+                options={genreOptions}
+                placeholder="Wybierz z listy lub wpisz własny"
               />
             </div>
             <div>
@@ -631,19 +697,31 @@ export const AddView: React.FC<AddViewProps> = ({
                 <option value={1}>1 / 5 — Słaby</option>
               </select>
             </div>
+
+            {/* Cena biletu rozdzielona na dwa okna: Kwota + Waluta */}
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
-                Cena biletu (PLN)
+                Cena biletu i waluta
               </label>
-              <input
-                type="number"
-                min={0}
-                className="fl-input w-full"
-                value={form.cena}
-                onChange={(e) => setForm({ ...form, cena: e.target.value })}
-                placeholder="350"
-              />
+              <div className="grid grid-cols-[1fr_132px] gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  className="fl-input w-full"
+                  value={form.cena}
+                  onChange={(e) => setForm({ ...form, cena: e.target.value })}
+                  placeholder="350"
+                />
+                <ComboSelect
+                  value={form.waluta}
+                  onChange={(val) => setForm((f) => ({ ...f, waluta: val.toUpperCase() }))}
+                  options={currencyOptions}
+                  placeholder="PLN"
+                />
+              </div>
             </div>
+
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Uwagi</label>
               <input
@@ -659,7 +737,7 @@ export const AddView: React.FC<AddViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setForm(emptyConcertForm);
+                setForm(makeEmptyConcertForm(defaultVisibility, defaultCurrency));
                 setConcertKind("solo");
                 setKindTouched(false);
                 setTaggedFriendIds([]);
@@ -752,14 +830,26 @@ export const AddView: React.FC<AddViewProps> = ({
                 className="fl-input w-full"
                 value={upForm.data}
                 onChange={(e) => {
-                  const ad = autoDate(e.target.value);
-                  setUpForm({
-                    ...upForm,
-                    data: e.target.value,
-                    rok: ad.rok || upForm.rok,
-                    dzien: ad.dzien || upForm.dzien,
-                  });
+                  const val = e.target.value;
+                  const dp = computeDateParts(val);
+                  setUpForm((prev) => ({
+                    ...prev,
+                    data: val,
+                    rok: dp.rok || prev.rok,
+                    dzien: dp.dzien,
+                  }));
                 }}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                Dzień tygodnia (auto)
+              </label>
+              <input
+                readOnly
+                className="fl-input w-full opacity-80"
+                value={upForm.dzien}
+                placeholder="Wybierz datę"
               />
             </div>
             <div>
@@ -769,6 +859,15 @@ export const AddView: React.FC<AddViewProps> = ({
                 value={upForm.godzina}
                 onChange={(e) => setUpForm({ ...upForm, godzina: e.target.value })}
                 placeholder="21:00"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Gatunek muzyczny</label>
+              <ComboSelect
+                value={upForm.gatunek}
+                onChange={(val) => setUpForm((f) => ({ ...f, gatunek: val }))}
+                options={genreOptions}
+                placeholder="Wybierz z listy lub wpisz"
               />
             </div>
             <div>
@@ -784,12 +883,12 @@ export const AddView: React.FC<AddViewProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Kraj *</label>
-              <input
+              <ComboSelect
                 required
-                list="dlKraj"
-                className="fl-input w-full"
                 value={upForm.kraj}
-                onChange={(e) => setUpForm({ ...upForm, kraj: e.target.value })}
+                onChange={(val) => setUpForm((f) => ({ ...f, kraj: val }))}
+                options={countryOptions}
+                placeholder="Wybierz kraj"
               />
             </div>
             <div>
@@ -805,14 +904,26 @@ export const AddView: React.FC<AddViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Cena biletu (PLN)</label>
-              <input
-                type="number"
-                min={0}
-                className="fl-input w-full"
-                value={upForm.cena}
-                onChange={(e) => setUpForm({ ...upForm, cena: e.target.value })}
-              />
+              <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">
+                Cena biletu i waluta
+              </label>
+              <div className="grid grid-cols-[1fr_132px] gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  className="fl-input w-full"
+                  value={upForm.cena}
+                  onChange={(e) => setUpForm({ ...upForm, cena: e.target.value })}
+                  placeholder="350"
+                />
+                <ComboSelect
+                  value={upForm.waluta}
+                  onChange={(val) => setUpForm((f) => ({ ...f, waluta: val.toUpperCase() }))}
+                  options={currencyOptions}
+                  placeholder="PLN"
+                />
+              </div>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-muted)]">Plik biletu (PDF / QR)</label>
@@ -865,7 +976,7 @@ export const AddView: React.FC<AddViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setUpForm(emptyUpcomingForm);
+                setUpForm(makeEmptyUpcomingForm(defaultVisibility, defaultCurrency));
                 setUpKind("solo");
                 setUpKindTouched(false);
                 setTicketFile(null);
@@ -892,7 +1003,7 @@ export const AddView: React.FC<AddViewProps> = ({
                 <th className="px-3 py-2.5">Widoczność</th>
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("event")}>Event ↕</th>
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("miasto")}>Miasto ↕</th>
-                <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("z_kim")}>Ekipa ↕</th>
+                <th className="px-3 py-2.5">Cena</th>
                 <th className="px-3 py-2.5">Akcje</th>
               </tr>
             </thead>
@@ -901,6 +1012,7 @@ export const AddView: React.FC<AddViewProps> = ({
                 const kind = getConcertKind(c, undefined, eventsMeta, allConcerts);
                 const isFest = kind === "festival";
                 const vis = normalizeVisibility((c as any).visibility);
+                const cur = ((c as any).waluta || "PLN").toUpperCase();
                 return (
                   <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]">
                     <td className="whitespace-nowrap px-3 py-2.5 font-mono">{c.data}</td>
@@ -930,7 +1042,9 @@ export const AddView: React.FC<AddViewProps> = ({
                     </td>
                     <td className="px-3 py-2.5">{c.event}</td>
                     <td className="px-3 py-2.5">{c.miasto}</td>
-                    <td className="px-3 py-2.5 text-[var(--text-muted)]">{c.z_kim || "—"}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[var(--text-muted)]">
+                      {c.cena !== "" && c.cena != null ? `${c.cena} ${cur}` : "—"}
+                    </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <div className="flex gap-1">
                         <a

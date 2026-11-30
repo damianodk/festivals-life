@@ -30,7 +30,6 @@ import {
 import type {
   ArtistMeta,
   BucketItem,
-  ClashSlot,
   Concert,
   EventMeta,
   FilterState,
@@ -50,6 +49,7 @@ import { getSupabase, isSupabaseConfigured, resolveSignedUrl } from "./lib/supab
 import { THEME_PROFILES } from "./lib/themes";
 import { geocodeCityOnline, getCityCoords, sanitizeSlug } from "./lib/geo";
 import { hapticTap } from "./lib/haptics";
+import { kindToLabel } from "./lib/concertKind";
 import {
   type ExtendedMediaItem,
   type NotificationItem,
@@ -66,7 +66,7 @@ import { AuthScreen } from "./components/AuthScreen";
 import { StartView } from "./components/StartView";
 import { MapView } from "./components/MapView";
 import { AddView } from "./components/AddView";
-import { EventsView } from "./components/EventsView";
+import { EventsView, type BulkEventUpdatePayload } from "./components/EventsView";
 import { FriendsView } from "./components/FriendsView";
 import { ProfileView } from "./components/ProfileView";
 import { CommandPalette } from "./components/CommandPalette";
@@ -82,13 +82,15 @@ const UPCOMING_KEY = "festivals_life_upcoming_v6";
 const META_KEY = "festivals_life_events_meta_v6";
 const BUCKET_KEY = "festivals_life_bucket_v6";
 const EXPENSES_KEY = "festivals_life_expenses_v6";
-const CLASH_KEY = "festivals_life_clash_v6";
 const TRAVEL_KEY = "festivals_life_travel_v6";
 const SETTINGS_KEY = "festivals_life_settings_v6";
 const COORDS_KEY = "festivals_life_coords_v6";
 const ARTIST_META_CACHE_KEY = "festivals_life_artists_meta_v2";
 const STREAMING_PROV_KEY = "festivals_life_streaming_prov_v1";
 const THEME_KEY = "festivals_life_theme_v6";
+const AVATAR_LOCAL_KEY = "festivals_life_avatar_v1";
+const DEF_VIS_LOCAL_KEY = "festivals_life_default_visibility_v1";
+const DEF_CUR_LOCAL_KEY = "festivals_life_default_currency_v1";
 
 const EMPTY_FILTERS: FilterState = { search: "", year: "", genre: "", who: "", crew: "" };
 
@@ -107,6 +109,13 @@ export default function App() {
   const [streamingProvider, setStreamingProviderState] = useState<StreamingProvider>(() => {
     return (localStorage.getItem(STREAMING_PROV_KEY) as StreamingProvider) || "spotify";
   });
+  const [avatarUrl, setAvatarUrl] = useState<string>(() => localStorage.getItem(AVATAR_LOCAL_KEY) || "");
+  const [defaultVisibility, setDefaultVisibility] = useState<VisibilityLevel>(() =>
+    normalizeVisibility(localStorage.getItem(DEF_VIS_LOCAL_KEY))
+  );
+  const [defaultCurrency, setDefaultCurrency] = useState<string>(
+    () => (localStorage.getItem(DEF_CUR_LOCAL_KEY) || "PLN").toUpperCase()
+  );
 
   const [activeTab, setActiveTab] = useState<AppTab>("start");
   const [addSubTab, setAddSubTab] = useState<"concert" | "upcoming" | "database">("concert");
@@ -117,9 +126,6 @@ export default function App() {
   const [eventsMeta, setEventsMeta] = useState<Record<string, EventMeta>>({ ...INITIAL_EVENTS_META });
   const [bucketList, setBucketList] = useState<BucketItem[]>([]);
   const [tripExpenses, setTripExpenses] = useState<TripExpense[]>([]);
-  const [clashSlots, setClashSlots] = useState<ClashSlot[]>(() => {
-    try { return JSON.parse(localStorage.getItem(CLASH_KEY) || "[]"); } catch { return []; }
-  });
   const [travelMeta, setTravelMeta] = useState<Record<string, TravelInfo>>(() => {
     try { return JSON.parse(localStorage.getItem(TRAVEL_KEY) || "{}"); } catch { return {}; }
   });
@@ -218,7 +224,6 @@ export default function App() {
     }
   }, [storageMode]);
 
-  // Subskrypcja powiadomień na żywo (Supabase Realtime)
   useEffect(() => {
     if (storageMode !== "supabase" || !currentUser?.id) return;
     const sb = getSupabase();
@@ -335,6 +340,21 @@ export default function App() {
           bio: profR.data.bio || "",
           is_public: !!profR.data.is_public,
         });
+        const av = profR.data.avatar_url || "";
+        setAvatarUrl(av);
+        if (av) localStorage.setItem(AVATAR_LOCAL_KEY, av);
+        else localStorage.removeItem(AVATAR_LOCAL_KEY);
+
+        if (profR.data.default_visibility) {
+          const dv = normalizeVisibility(profR.data.default_visibility);
+          setDefaultVisibility(dv);
+          localStorage.setItem(DEF_VIS_LOCAL_KEY, dv);
+        }
+        if (profR.data.default_currency) {
+          const dc = String(profR.data.default_currency).toUpperCase();
+          setDefaultCurrency(dc);
+          localStorage.setItem(DEF_CUR_LOCAL_KEY, dc);
+        }
         if (profR.data.theme && THEME_PROFILES[profR.data.theme as ThemeId]) {
           setThemeState(profR.data.theme as ThemeId);
         }
@@ -432,7 +452,6 @@ export default function App() {
         setArtistsMetaCache(next);
       }
 
-      // Załaduj wyłącznie udostępnione media (RPC odfiltrowuje prywatne!)
       const nextPublicMeta: Record<string, EventMeta> = { ...INITIAL_EVENTS_META };
       for (const row of data.events_media || []) {
         const poster = row.poster_path ? await resolveSignedUrl("event-media", row.poster_path) : "";
@@ -572,8 +591,91 @@ export default function App() {
     return coords;
   };
 
+  // Awatar użytkownika (bucket avatars w Supabase lub localStorage offline)
+  const handleUploadAvatar = async (file: File) => {
+    if (file.size > 6 * 1024 * 1024) {
+      toast.error("Zdjęcie awatara nie może być większe niż 6 MB.");
+      return;
+    }
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+      const path = `${currentUser.id}/avatar_${Date.now()}.${ext}`;
+      const { error } = await sb.storage.from("avatars").upload(path, file, {
+        upsert: true,
+        contentType: file.type || undefined,
+      });
+      if (error) {
+        toast.error("Nie udało się zapisać awatara: " + error.message);
+        return;
+      }
+      const { data: pub } = sb.storage.from("avatars").getPublicUrl(path);
+      const url = pub?.publicUrl || "";
+      await sb.from("profiles").upsert({
+        id: currentUser.id,
+        avatar_url: url,
+        updated_at: new Date().toISOString(),
+      });
+      setAvatarUrl(url);
+      localStorage.setItem(AVATAR_LOCAL_KEY, url);
+      toast.success("Zaktualizowano awatar!");
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        setAvatarUrl(dataUrl);
+        try { localStorage.setItem(AVATAR_LOCAL_KEY, dataUrl); } catch (_) {}
+        toast.success("Zaktualizowano awatar!");
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarUrl("");
+    localStorage.removeItem(AVATAR_LOCAL_KEY);
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      await sb.from("profiles").upsert({
+        id: currentUser.id,
+        avatar_url: "",
+        updated_at: new Date().toISOString(),
+      });
+    }
+    toast.info("Usunięto awatar.");
+  };
+
+  const handleDefaultVisibilityChange = async (vis: VisibilityLevel) => {
+    setDefaultVisibility(vis);
+    localStorage.setItem(DEF_VIS_LOCAL_KEY, vis);
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      await sb.from("profiles").upsert({
+        id: currentUser.id,
+        default_visibility: vis,
+        updated_at: new Date().toISOString(),
+      });
+    }
+    toast.success(`Domyślna widoczność: ${visibilityLabel(vis)}`);
+  };
+
+  const handleDefaultCurrencyChange = async (cur: string) => {
+    const clean = (cur || "PLN").trim().toUpperCase();
+    setDefaultCurrency(clean);
+    localStorage.setItem(DEF_CUR_LOCAL_KEY, clean);
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      await sb.from("profiles").upsert({
+        id: currentUser.id,
+        default_currency: clean,
+        updated_at: new Date().toISOString(),
+      });
+    }
+    toast.success(`Domyślna waluta biletów: ${clean}`);
+  };
+
   const saveConcert = async (
-    rec: Omit<Concert, "id"> & { visibility?: VisibilityLevel },
+    rec: Omit<Concert, "id"> & { visibility?: VisibilityLevel; waluta?: string },
     id?: number,
     taggedFriendIds?: string[]
   ) => {
@@ -621,6 +723,117 @@ export default function App() {
     }
   };
 
+  // Grupowa edycja całego eventu (wszystkie koncerty + przeniesienie plakatu, zdjęć i rozliczeń)
+  const handleBulkUpdateEvent = async (
+    oldEventKey: string,
+    concertsInEvent: Concert[],
+    updates: BulkEventUpdatePayload
+  ) => {
+    if (updates.miasto) await ensureCityCoords(updates.miasto, updates.kraj);
+    const kindLabel = kindToLabel(updates.kind);
+    const ids = concertsInEvent.map((c) => c.id);
+    const idSet = new Set(ids);
+    const sb = getSupabase();
+
+    if (storageMode === "supabase" && sb && ids.length) {
+      const { error } = await sb
+        .from("concerts")
+        .update({
+          event: updates.event,
+          rok: updates.rok,
+          miejsce: updates.miejsce,
+          miasto: updates.miasto,
+          kraj: updates.kraj,
+          z_kim: updates.z_kim,
+          podgatunek: kindLabel,
+        } as any)
+        .in("id", ids);
+      if (error) {
+        toast.error("Nie udało się zaktualizować eventu: " + error.message);
+        return;
+      }
+    }
+
+    const nextConcerts = allConcerts.map((c) =>
+      idSet.has(c.id)
+        ? {
+            ...c,
+            event: updates.event,
+            rok: updates.rok,
+            miejsce: updates.miejsce,
+            miasto: updates.miasto,
+            kraj: updates.kraj,
+            z_kim: updates.z_kim,
+            podgatunek: kindLabel,
+          }
+        : c
+    );
+    setAllConcerts(nextConcerts);
+    if (storageMode === "offline") localStorage.setItem(STORAGE_KEY, JSON.stringify(nextConcerts));
+
+    const newEventKey = `${updates.event || "Koncert"}|${updates.rok || "?"}`;
+    if (newEventKey !== oldEventKey) {
+      const oldMeta = eventsMeta[oldEventKey];
+      if (oldMeta) {
+        const targetMeta = eventsMeta[newEventKey];
+        const mergedMeta: EventMeta = {
+          poster_path: targetMeta?.poster_path || oldMeta.poster_path || "",
+          poster: targetMeta?.poster || oldMeta.poster || "",
+          photos: [...(targetMeta?.photos || []), ...(oldMeta.photos || [])],
+          lineup: [...new Set([...(targetMeta?.lineup || []), ...(oldMeta.lineup || [])])],
+        };
+        const nextMeta = { ...eventsMeta, [newEventKey]: mergedMeta };
+        delete nextMeta[oldEventKey];
+        setEventsMeta(nextMeta);
+
+        if (storageMode === "supabase" && sb && currentUser) {
+          await sb.from("events_meta").upsert(
+            {
+              user_id: currentUser.id,
+              event_key: newEventKey,
+              poster_path: mergedMeta.poster_path || "",
+              photos: ((mergedMeta.photos || []) as ExtendedMediaItem[]).map((p) => ({
+                path: p.path || "",
+                url: p.path ? "" : p.url,
+                added_at: p.added_at,
+                media_type: p.media_type || "image",
+                visibility: normalizeVisibility(p.visibility),
+              })),
+              lineup: mergedMeta.lineup || [],
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "user_id,event_key" }
+          );
+          await sb
+            .from("events_meta")
+            .delete()
+            .eq("user_id", currentUser.id)
+            .eq("event_key", oldEventKey);
+        } else {
+          localStorage.setItem(META_KEY, JSON.stringify(nextMeta));
+        }
+      }
+
+      if (tripExpenses.some((x) => x.event_key === oldEventKey)) {
+        const nextExp = tripExpenses.map((x) =>
+          x.event_key === oldEventKey ? { ...x, event_key: newEventKey } : x
+        );
+        setTripExpenses(nextExp);
+        if (storageMode === "supabase" && sb && currentUser) {
+          await sb
+            .from("trip_expenses")
+            .update({ event_key: newEventKey })
+            .eq("user_id", currentUser.id)
+            .eq("event_key", oldEventKey);
+        } else {
+          localStorage.setItem(EXPENSES_KEY, JSON.stringify(nextExp));
+        }
+      }
+    }
+
+    toast.success(`Zaktualizowano cały event (${ids.length} konc.)!`);
+  };
+
   const deleteConcert = async (id: number) => {
     if (!confirm("Usunąć ten koncert?")) return;
     const sb = getSupabase();
@@ -632,7 +845,7 @@ export default function App() {
   };
 
   const saveUpcoming = async (
-    item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel },
+    item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel; waluta?: string },
     ticketFile: File | null,
     hotel: string,
     transport: string
@@ -676,7 +889,9 @@ export default function App() {
       rok: u.rok, event: u.event, artysta: u.artysta, data: u.data, dzien: u.dzien,
       godzina: u.godzina, scena: "", miejsce: u.miejsce, miasto: u.miasto, district: "",
       kraj: u.kraj, gatunek: u.gatunek, podgatunek: "", kto: "Razem", z_kim: u.z_kim,
-      ocena: 0, cena: u.cena !== "" && u.cena != null ? Number(u.cena) : null, uwagi: u.uwagi,
+      ocena: 0, cena: u.cena !== "" && u.cena != null ? Number(u.cena) : null,
+      waluta: ((u as any).waluta || defaultCurrency || "PLN").toUpperCase(),
+      uwagi: u.uwagi,
       visibility: normalizeVisibility((u as any).visibility),
     });
     const sb = getSupabase();
@@ -945,6 +1160,8 @@ export default function App() {
     if (sb) await sb.auth.signOut();
     setCurrentUser(null);
     setNotifications([]);
+    setAvatarUrl("");
+    localStorage.removeItem(AVATAR_LOCAL_KEY);
     setStorageMode("auth");
   };
 
@@ -1080,7 +1297,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Action Cluster: Spotlight + Dzwoneczek powiadomień + Awatar + Menu */}
+          {/* Right Action Cluster: Spotlight + Dzwoneczek + Awatar + Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -1118,15 +1335,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => switchTab("me")}
-                className={`grid h-9 w-9 place-items-center rounded-xl border font-display text-xs font-extrabold transition-colors ${
+                className={`grid h-9 w-9 place-items-center overflow-hidden rounded-xl border font-display text-xs font-extrabold transition-colors ${
                   activeTab === "me"
-                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
                     : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-2)]"
                 }`}
                 title="Mój profil i ustawienia"
                 aria-label="Mój profil i ustawienia"
               >
-                {profileInitials || <IconUser size={16} />}
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt="Awatar" className="h-full w-full object-cover" />
+                ) : (
+                  profileInitials || <IconUser size={16} />
+                )}
               </button>
             )}
 
@@ -1393,6 +1614,7 @@ export default function App() {
                 settings={settings}
                 cityCoords={cityCoords}
                 theme={theme}
+                isPublicView={isPublicView}
               />
             )}
 
@@ -1405,6 +1627,8 @@ export default function App() {
                 eventsMeta={eventsMeta}
                 artistsMetaCache={artistsMetaCache}
                 followingList={followingList}
+                defaultCurrency={defaultCurrency}
+                defaultVisibility={defaultVisibility}
                 editingConcert={editingConcert}
                 prefillConcert={prefillConcert}
                 onClearEditing={() => { setEditingConcert(null); setPrefillConcert(null); }}
@@ -1421,7 +1645,6 @@ export default function App() {
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
                 tripExpenses={tripExpenses}
-                clashSlots={clashSlots}
                 settings={settings}
                 cityCoords={cityCoords}
                 isPublicView={isPublicView}
@@ -1472,19 +1695,10 @@ export default function App() {
                 }}
                 onOpenSplitwise={(ek) => setSplitwiseKey(ek)}
                 onSaveConcert={saveConcert}
+                onBulkUpdateEvent={handleBulkUpdateEvent}
                 onEditConcert={(c) => { setEditingConcert(c); setAddSubTab("concert"); switchTab("add"); }}
                 onDeleteConcert={deleteConcert}
                 onFilterByCrew={(crew) => { setFilters((f) => ({ ...f, crew })); switchTab("start"); }}
-                onAddClashSlot={(slot) => {
-                  const next = [...clashSlots, slot];
-                  setClashSlots(next);
-                  localStorage.setItem(CLASH_KEY, JSON.stringify(next));
-                }}
-                onDeleteClashSlot={(idx) => {
-                  const next = clashSlots.filter((_, i) => i !== idx);
-                  setClashSlots(next);
-                  localStorage.setItem(CLASH_KEY, JSON.stringify(next));
-                }}
               />
             )}
 
@@ -1508,6 +1722,9 @@ export default function App() {
               <ProfileView
                 userEmail={currentUser?.email || ""}
                 isCloud={storageMode === "supabase"}
+                avatarUrl={avatarUrl}
+                defaultVisibility={defaultVisibility}
+                defaultCurrency={defaultCurrency}
                 settings={settings}
                 theme={theme}
                 streamingProvider={streamingProvider}
@@ -1516,6 +1733,10 @@ export default function App() {
                 bucketList={bucketList}
                 allConcerts={allConcerts}
                 artistsMetaCache={artistsMetaCache}
+                onUploadAvatar={handleUploadAvatar}
+                onRemoveAvatar={handleRemoveAvatar}
+                onDefaultVisibilityChange={handleDefaultVisibilityChange}
+                onDefaultCurrencyChange={handleDefaultCurrencyChange}
                 onSaveHometown={async (city) => {
                   const trimmed = city.trim();
                   if (!trimmed) return;
@@ -1707,7 +1928,7 @@ export default function App() {
         </div>
       </BottomSheet>
 
-      {/* VAUL BOTTOM SHEET: POWIADOMIENIA (FAZA 3) */}
+      {/* VAUL BOTTOM SHEET: POWIADOMIENIA */}
       <NotificationsSheet
         open={notifOpen}
         onOpenChange={setNotifOpen}

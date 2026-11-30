@@ -76,6 +76,7 @@ interface FeedItem {
   username: string;
   display_name: string;
   hometown: string;
+  avatar_url?: string;
   is_me?: boolean;
   artysta: string;
   event: string;
@@ -605,8 +606,8 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       onClick={() => !item.is_me && item.username && openFriendDrawer(item.username)}
                       className="flex min-w-0 items-center gap-3 text-left"
                     >
-                      <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] font-display text-xs font-extrabold">
-                        {(item.display_name || item.username || "FL").slice(0, 2).toUpperCase()}
+                      <div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] font-display text-xs font-extrabold">
+                        {item.avatar_url ? <img src={item.avatar_url} alt="" className="h-full w-full object-cover" /> : (item.display_name || item.username || "FL").slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 truncate text-sm font-bold">
