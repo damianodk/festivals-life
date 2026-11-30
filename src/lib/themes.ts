@@ -44,7 +44,7 @@ export const THEME_PROFILES: Record<ThemeId, ThemeProfile> = {
   },
   light: {
     id: "light",
-    label: "BitterSweet Cream",
+    label: "Cream",
     isDarkMap: false,
     bg: "#FAF7F2",
     surface: "#FFFFFF",
@@ -84,7 +84,7 @@ export const THEME_PROFILES: Record<ThemeId, ThemeProfile> = {
   },
   nasa: {
     id: "nasa",
-    label: "NASA Space Grey",
+    label: "Space",
     isDarkMap: true,
     bg: "#0B0D11",
     surface: "#12151C",

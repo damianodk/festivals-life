@@ -17,7 +17,10 @@ import type { Concert, ThemeId, UserSettings } from "../types";
 import { getCityCoords, haversineKm } from "../lib/geo";
 import { THEME_PROFILES } from "../lib/themes";
 import { getSupabase } from "../lib/supabase";
+import { downloadCanvasPng } from "../lib/downloadImage";
 import { BottomSheet } from "./ui/BottomSheet";
+
+export type MapAudienceMode = "me" | "crew";
 
 interface MapViewProps {
   concerts: Concert[];
@@ -25,11 +28,12 @@ interface MapViewProps {
   cityCoords: Record<string, [number, number]>;
   theme: ThemeId;
   isPublicView?: boolean;
+  audienceMode?: MapAudienceMode;
+  onAudienceModeChange?: (mode: MapAudienceMode) => void;
 }
 
 type BasemapMode = "auto" | "osm" | "satellite";
 type ScopePreset = "pl" | "eu" | "world";
-type MapAudienceMode = "me" | "crew";
 
 interface FriendMapRow {
   city: string;
@@ -246,33 +250,28 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
     };
   }
 
-  const baseUrl = palette.isDark
-    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
-
-  const refUrl = palette.isDark
-    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
-
+  // CARTO Raster Retina PNG — zawsze wysyła Access-Control-Allow-Origin: *, dzięki czemu eksport PNG działa w 100%
+  const cartoVariant = palette.isDark ? "dark_all" : "light_all";
   return {
     version: 8,
     sources: {
-      esriBase: { type: "raster", tiles: [baseUrl], tileSize: 256 },
-      esriRef: { type: "raster", tiles: [refUrl], tileSize: 256 },
+      cartoRaster: {
+        type: "raster",
+        tiles: [
+          `https://a.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
+          `https://b.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
+          `https://c.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
+        ],
+        tileSize: 256,
+      },
     },
     layers: [
       { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
       {
-        id: "esri-base",
+        id: "carto-raster",
         type: "raster",
-        source: "esriBase",
-        paint: { "raster-opacity": 0.9, "raster-contrast": palette.isDark ? 0.12 : 0.06 },
-      },
-      {
-        id: "esri-ref",
-        type: "raster",
-        source: "esriRef",
-        paint: { "raster-opacity": 0.5 },
+        source: "cartoRaster",
+        paint: { "raster-opacity": 0.94 },
       },
     ],
   };
@@ -290,6 +289,8 @@ export const MapView: React.FC<MapViewProps> = ({
   cityCoords,
   theme,
   isPublicView = false,
+  audienceMode: controlledAudience,
+  onAudienceModeChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -298,7 +299,13 @@ export const MapView: React.FC<MapViewProps> = ({
   const hitTargetsRef = useRef<ScreenCluster[]>([]);
 
   const [scope, setScope] = useState<ScopePreset>("pl");
-  const [audienceMode, setAudienceMode] = useState<MapAudienceMode>("me");
+  const [internalAudience, setInternalAudience] = useState<MapAudienceMode>("me");
+  const audienceMode: MapAudienceMode = controlledAudience ?? internalAudience;
+  const setAudienceMode = (next: MapAudienceMode) => {
+    setInternalAudience(next);
+    onAudienceModeChange?.(next);
+  };
+
   const [friendsMapRows, setFriendsMapRows] = useState<FriendMapRow[]>([]);
   const [loadingCrewMap, setLoadingCrewMap] = useState<boolean>(false);
 
@@ -316,7 +323,6 @@ export const MapView: React.FC<MapViewProps> = ({
   const heatLut = useMemo(() => buildHeatLut(palette.heatStops), [palette.heatStops]);
   const homeLatLng = settings.hometown_coords || [52.4064, 16.9252];
 
-  // Faza 4: Pobieranie punktów miast znajomych po przełączeniu na tryb "Ze znajomymi"
   useEffect(() => {
     if (isPublicView || audienceMode !== "crew") return;
     const sb = getSupabase();
@@ -330,7 +336,7 @@ export const MapView: React.FC<MapViewProps> = ({
         if (!cancelled && !error && Array.isArray(data)) {
           setFriendsMapRows(data as FriendMapRow[]);
           if (data.length === 0) {
-            toast.info("Brak publicznych miast u obserwowanych znajomych — zaobserwuj znajomych w zakładce Znajomi.");
+            toast.info("Brak publicznych miast u obserwowanych znajomych.");
           }
         }
       } finally {
@@ -515,7 +521,7 @@ export const MapView: React.FC<MapViewProps> = ({
       return { pt, x: p.x, y: p.y };
     });
 
-    // 1. WARSTWA HEATMAPY
+    // 1. HeatMapa
     const hw = Math.max(1, Math.floor(cssW / 2));
     const hh = Math.max(1, Math.floor(cssH / 2));
     if (!heatCanvasRef.current) {
@@ -570,7 +576,7 @@ export const MapView: React.FC<MapViewProps> = ({
       ctx.restore();
     }
 
-    // 2. WARSTWA ŁUKÓW TRAS Z HOMETOWN
+    // 2. Łuki tras
     if (sArcs) {
       const hp = map.project([home[1], home[0]]);
       ctx.save();
@@ -601,7 +607,7 @@ export const MapView: React.FC<MapViewProps> = ({
       ctx.restore();
     }
 
-    // 3. WARSTWA KLASTROWANYCH PUNKTÓW MIAST
+    // 3. Klastry punktów
     const clusters: ScreenCluster[] = [];
     if (sPts) {
       const clusterDist = zoom < 6.4 ? 34 : 0;
@@ -818,59 +824,88 @@ export const MapView: React.FC<MapViewProps> = ({
     });
   };
 
-  const handleExportHD = () => {
+  const handleExportHD = async () => {
     const map = mapRef.current;
     const overlay = overlayRef.current;
     if (!map || !overlay || exporting) return;
     setExporting(true);
+
     try {
+      // Wymuś świeże wyrenderowanie klatki WebGL przed przechwyceniem bufora
+      await new Promise<void>((resolve) => {
+        const timeout = window.setTimeout(resolve, 350);
+        map.once("render", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        map.triggerRepaint();
+      });
+
       drawOverlay();
       const glCanvas = map.getCanvas();
-      const out = document.createElement("canvas");
-      const scale = Math.max(2, window.devicePixelRatio || 2);
-      const w = Math.round(glCanvas.clientWidth * scale);
-      const h = Math.round(glCanvas.clientHeight * scale);
-      out.width = w;
-      out.height = h;
-      const ctx = out.getContext("2d");
-      if (!ctx) throw new Error("Canvas context unavailable");
+      const scale = Math.min(2, Math.max(1.5, window.devicePixelRatio || 2));
+      const w = Math.max(600, Math.round(glCanvas.clientWidth * scale));
+      const h = Math.max(600, Math.round(glCanvas.clientHeight * scale));
 
-      ctx.drawImage(glCanvas, 0, 0, w, h);
-      ctx.drawImage(overlay, 0, 0, w, h);
+      const buildFinalCanvas = (includeBasemap: boolean) => {
+        const out = document.createElement("canvas");
+        out.width = w;
+        out.height = h;
+        const ctx = out.getContext("2d");
+        if (!ctx) throw new Error("Brak kontekstu 2D");
 
-      const pad = Math.round(22 * scale);
-      const boxH = Math.round(52 * scale);
-      const boxW = Math.min(w - pad * 2, Math.round(470 * scale));
-      const bx = pad;
-      const by = h - boxH - pad;
+        ctx.fillStyle = palette.bgTint;
+        ctx.fillRect(0, 0, w, h);
+        if (includeBasemap) {
+          ctx.drawImage(glCanvas, 0, 0, w, h);
+        }
+        ctx.drawImage(overlay, 0, 0, w, h);
 
-      ctx.fillStyle = palette.legendBg;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, boxW, boxH, Math.round(14 * scale));
-      ctx.fill();
+        const pad = Math.round(20 * scale);
+        const boxH = Math.round(54 * scale);
+        const boxW = Math.min(w - pad * 2, Math.round(460 * scale));
+        const bx = pad;
+        const by = h - boxH - pad;
 
-      ctx.fillStyle = palette.legendText;
-      ctx.font = `800 ${Math.round(14 * scale)}px Syne, system-ui, sans-serif`;
-      ctx.fillText(
-        audienceMode === "crew" ? "FEST LIFE • WSPÓLNA MAPA EKIPY" : "FEST LIFE",
-        bx + Math.round(16 * scale),
-        by + Math.round(22 * scale)
-      );
+        ctx.fillStyle = palette.legendBg;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, boxW, boxH, Math.round(14 * scale));
+        ctx.fill();
 
-      ctx.font = `500 ${Math.round(11 * scale)}px system-ui, sans-serif`;
-      ctx.globalAlpha = 0.78;
-      ctx.fillText(
-        `${totalDisplayedConcerts} koncertów • ${cityPoints.length} miast • ${totalRoundTripKm.toLocaleString("pl-PL")} km z ${settings.hometown}`,
-        bx + Math.round(16 * scale),
-        by + Math.round(40 * scale)
-      );
-      ctx.globalAlpha = 1;
+        ctx.fillStyle = palette.legendText;
+        ctx.font = `800 ${Math.round(14 * scale)}px Syne, system-ui, sans-serif`;
+        ctx.fillText(
+          audienceMode === "crew" ? "FEST LIFE • WSPÓLNA MAPA EKIPY" : "FEST LIFE • HEATMAPA",
+          bx + Math.round(16 * scale),
+          by + Math.round(22 * scale)
+        );
 
-      const link = document.createElement("a");
-      link.download = `Fest_Life_HeatMap_${audienceMode}_${new Date().toISOString().slice(0, 10)}.png`;
-      link.href = out.toDataURL("image/png", 1.0);
-      link.click();
-      toast.success("Zapisano HeatMapę w jakości HD!");
+        ctx.font = `500 ${Math.round(11 * scale)}px system-ui, sans-serif`;
+        ctx.globalAlpha = 0.8;
+        ctx.fillText(
+          `${totalDisplayedConcerts} koncertów • ${cityPoints.length} miast • ${totalRoundTripKm.toLocaleString("pl-PL")} km z ${settings.hometown}`,
+          bx + Math.round(16 * scale),
+          by + Math.round(41 * scale)
+        );
+        ctx.globalAlpha = 1;
+        return out;
+      };
+
+      const filename = `Fest_Life_HeatMap_${audienceMode}_${new Date().toISOString().slice(0, 10)}.png`;
+      try {
+        const out = buildFinalCanvas(true);
+        const mode = await downloadCanvasPng(out, filename);
+        toast.success(
+          mode === "shared"
+            ? "Wybierz „Zachowaj obrazek” na liście udostępniania!"
+            : "Zapisano HeatMapę w jakości HD!"
+        );
+      } catch {
+        // Fallback, jeśli wybrany podkład (np. OSM/Satelita) zablokował CORS
+        const fallbackCanvas = buildFinalCanvas(false);
+        await downloadCanvasPng(fallbackCanvas, filename);
+        toast.success("Zapisano warstwę HeatMapy PNG!");
+      }
     } catch {
       toast.error("Nie udało się wyeksportować mapy.");
     } finally {
@@ -886,82 +921,60 @@ export const MapView: React.FC<MapViewProps> = ({
       {/* 1. WebGL Basemap */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
-      {/* 2. Zsynchronizowana nakładka Retina: HeatMapa + Trasy + Klastry */}
+      {/* 2. Nakładka Retina: HeatMapa + Trasy + Klastry */}
       <canvas
         ref={overlayRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
         style={{ zIndex: 2 }}
       />
 
-      {/* 3. Pływający górny pasek: Polska/Europa/Świat + Przełącznik Ekipy + Ikony */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2 pl-10">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
-            {(
-              [
-                { id: "pl", label: "Polska" },
-                { id: "eu", label: "Europa" },
-                { id: "world", label: "Świat" },
-              ] as { id: ScopePreset; label: string }[]
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => jumpToScope(item.id)}
-                className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 ${
-                  scope === item.id
-                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          {!isPublicView && (
-            <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 p-1 shadow-lg backdrop-blur-md">
-              <button
-                type="button"
-                onClick={() => setAudienceMode("me")}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  audienceMode === "me"
-                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                <IconUser size={13} /> Ja
-              </button>
-              <button
-                type="button"
-                onClick={() => setAudienceMode("crew")}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  audienceMode === "crew"
-                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                <IconUsers size={13} /> {loadingCrewMap ? "..." : "Ze znajomymi"}
-              </button>
-            </div>
-          )}
+      {/* 3. Czysty górny pasek: wyłącznie Polska/Europa/Świat + 2 ikony (Ustawienia i Eksport) */}
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-center justify-between gap-2 pl-10">
+        <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/92 p-1 shadow-lg backdrop-blur-md">
+          {(
+            [
+              { id: "pl", label: "Polska" },
+              { id: "eu", label: "Europa" },
+              { id: "world", label: "Świat" },
+            ] as { id: ScopePreset; label: string }[]
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => jumpToScope(item.id)}
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 ${
+                scope === item.id
+                  ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 text-[var(--text)] shadow-lg backdrop-blur-md hover:opacity-90"
-            title="Ustawienia HeatMapy"
+            className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-lg backdrop-blur-md hover:opacity-90 ${
+              audienceMode === "crew"
+                ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]"
+                : "border-[var(--border-strong)] bg-[var(--surface)]/92 text-[var(--text)]"
+            }`}
+            title="Ustawienia i tryb HeatMapy (Ja / Ekipa)"
             aria-label="Ustawienia HeatMapy"
           >
             <IconAdjustmentsHorizontal size={17} stroke={1.8} />
+            {audienceMode === "crew" && (
+              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+            )}
           </button>
           <button
             type="button"
             disabled={exporting}
             onClick={handleExportHD}
-            className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-lg hover:opacity-90"
+            className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-lg hover:opacity-90 disabled:opacity-50"
             title="Zapisz PNG (HD)"
             aria-label="Zapisz PNG HD"
           >
@@ -993,12 +1006,15 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
 
         <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/90 px-3.5 py-2 text-[11px] backdrop-blur-md">
-          <div className="flex items-center gap-2 truncate">
+          <div className="flex min-w-0 items-center gap-2">
             <IconRoute size={14} className="shrink-0 text-[var(--accent)]" />
             <span className="truncate text-[var(--text-muted)]">
               {audienceMode === "crew" ? (
                 <>
-                  <strong className="text-[var(--text)]">Wspólna Mapa Ekipy</strong> •{" "}
+                  <strong className="text-[var(--text)]">
+                    {loadingCrewMap ? "Ładowanie ekipy..." : "Mapa Ekipy"}
+                  </strong>{" "}
+                  •{" "}
                   <strong className="tabular-nums text-[var(--text)]">
                     {totalDisplayedConcerts} konc.
                   </strong>
@@ -1015,7 +1031,7 @@ export const MapView: React.FC<MapViewProps> = ({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <span
-              className="h-2 w-12 rounded-full"
+              className="h-2 w-10 rounded-full sm:w-12"
               style={{
                 background: `linear-gradient(90deg, ${palette.heatStops.join(", ")})`,
               }}
@@ -1027,18 +1043,18 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       </div>
 
-      {/* Szuflada Vaul: Ustawienia mapy */}
+      {/* Szuflada Vaul: Ustawienia i Filtry mapy */}
       <BottomSheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
-        title="Ustawienia HeatMapy"
+        title="Ustawienia i Filtry HeatMapy"
         description={`Pokazywanie ${totalDisplayedConcerts} koncertów w ${cityPoints.length} miastach`}
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
           {!isPublicView && (
             <div>
-              <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">Zakres danych</div>
+              <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">Zakres mapy</div>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
@@ -1143,6 +1159,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
           <button
             type="button"
+            disabled={exporting}
             onClick={() => {
               setSettingsOpen(false);
               handleExportHD();

@@ -1,40 +1,86 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Stage, Layer, Rect, Text, Group, Image as KonvaImage, Transformer, Circle } from "react-konva";
-import type Konva from "konva";
-import { IconDownload, IconPhoto, IconTrash, IconVideo, IconRefresh } from "@tabler/icons-react";
 import { toast } from "sonner";
+import { IconDownload, IconSparkles } from "@tabler/icons-react";
 import type { Concert, ThemeId, UserSettings } from "../types";
-import { THEME_PROFILES } from "../lib/themes";
-import { computeDistances, topEntry } from "../lib/geo";
+import { getCityCoords, haversineKm } from "../lib/geo";
+import { downloadCanvasPng } from "../lib/downloadImage";
 import { BottomSheet } from "./ui/BottomSheet";
 
 interface WrappedStudioSheetProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (o: boolean) => void;
   allConcerts: Concert[];
   settings: UserSettings;
   cityCoords: Record<string, [number, number]>;
   theme: ThemeId;
 }
 
-interface TileItem {
-  id: string;
-  on: boolean;
-  lbl: string;
-  val: string;
-  sub: string;
-  x: number;
-  y: number;
-  scaleX: number;
-  scaleY: number;
-  rotation: number;
+type WrappedStyleId = "noir" | "cream" | "editorial";
+
+interface WrappedPalette {
+  label: string;
+  bg: string;
+  surface: string;
+  border: string;
+  text: string;
+  muted: string;
+  accent: string;
+  glowA: string;
+  glowB: string;
 }
 
-const LOGICAL_W = 1080;
-const LOGICAL_H = 1920;
-const PREVIEW_W = 300;
-const PREVIEW_SCALE = PREVIEW_W / LOGICAL_W;
-const PREVIEW_H = Math.round(LOGICAL_H * PREVIEW_SCALE);
+const WRAPPED_STYLES: Record<WrappedStyleId, WrappedPalette> = {
+  noir: {
+    label: "Noir",
+    bg: "#09090d",
+    surface: "#14141c",
+    border: "rgba(255,255,255,0.12)",
+    text: "#f5f5f7",
+    muted: "#9ca3af",
+    accent: "#ff4d6d",
+    glowA: "rgba(255,77,109,0.22)",
+    glowB: "rgba(99,102,241,0.18)",
+  },
+  cream: {
+    label: "Cream",
+    bg: "#f6eee6",
+    surface: "#fffaf5",
+    border: "rgba(28,20,24,0.12)",
+    text: "#1a1417",
+    muted: "#6d5f66",
+    accent: "#d93855",
+    glowA: "rgba(217,56,85,0.14)",
+    glowB: "rgba(234,88,12,0.12)",
+  },
+  editorial: {
+    label: "Editorial Mono",
+    bg: "#101114",
+    surface: "#181a1f",
+    border: "rgba(255,255,255,0.14)",
+    text: "#ffffff",
+    muted: "#9ca3af",
+    accent: "#e5e7eb",
+    glowA: "rgba(255,255,255,0.08)",
+    glowB: "rgba(148,163,184,0.08)",
+  },
+};
+
+function fitFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  startSize: number,
+  minSize: number,
+  weight = 800
+): number {
+  let size = startSize;
+  while (size > minSize) {
+    ctx.font = `${weight} ${size}px Syne, system-ui, -apple-system, sans-serif`;
+    if (ctx.measureText(text).width <= maxW) break;
+    size -= 2;
+  }
+  return size;
+}
 
 export const WrappedStudioSheet: React.FC<WrappedStudioSheetProps> = ({
   open,
@@ -42,658 +88,412 @@ export const WrappedStudioSheet: React.FC<WrappedStudioSheetProps> = ({
   allConcerts,
   settings,
   cityCoords,
-  theme
+  theme,
 }) => {
-  const years = useMemo(
-    () => [...new Set(allConcerts.map((c) => c.rok).filter(Boolean) as number[])].sort((a, b) => b - a),
-    [allConcerts]
-  );
-
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>("all");
-  const [title, setTitle] = useState("FEST LIFE");
-  const [subtitle, setSubtitle] = useState("WRAPPED • CAŁA HISTORIA");
-  const [footer, setFooter] = useState("FEST LIFE • damianodk.github.io/festivals-life");
-  const [dimPct, setDimPct] = useState(42);
-  const [tileOp, setTileOp] = useState(86);
+  const [styleId, setStyleId] = useState<WrappedStyleId>(() =>
+    String(theme).toLowerCase().includes("cream") || String(theme).toLowerCase().includes("light")
+      ? "cream"
+      : String(theme).toLowerCase().includes("space") || String(theme).toLowerCase().includes("nasa")
+      ? "editorial"
+      : "noir"
+  );
+  const [exporting, setExporting] = useState(false);
 
-  const [bgType, setBgType] = useState<"none" | "image" | "video">("none");
-  const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
-  const [bgVideoEl, setBgVideoEl] = useState<HTMLVideoElement | null>(null);
-  const bgUrlRef = useRef<string>("");
-  const [bgZoom, setBgZoom] = useState(1);
-  const [bgPos, setBgPos] = useState({ x: 0, y: 0 });
-  const [videoFrameTick, setVideoFrameTick] = useState(0);
-
-  const [tiles, setTiles] = useState<TileItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [recording, setRecording] = useState(false);
-
-  const stageRef = useRef<Konva.Stage | null>(null);
-  const trRef = useRef<Konva.Transformer | null>(null);
-  const nodeRefs = useRef<Record<string, Konva.Node | null>>({});
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const profile = THEME_PROFILES[theme];
-
-  const stats = useMemo(() => {
-    const list = selectedYear === "all" ? allConcerts : allConcerts.filter((c) => String(c.rok) === selectedYear);
-    const byA: Record<string, number> = {};
-    const byC: Record<string, number> = {};
-    const byG: Record<string, number> = {};
-    const byCr: Record<string, number> = {};
-    list.forEach((c) => {
-      if (c.artysta) byA[c.artysta] = (byA[c.artysta] || 0) + 1;
-      if (c.miasto) byC[c.miasto] = (byC[c.miasto] || 0) + 1;
-      if (c.gatunek) byG[c.gatunek] = (byG[c.gatunek] || 0) + 1;
-      if (c.z_kim) byCr[c.z_kim] = (byCr[c.z_kim] || 0) + 1;
+  const years = useMemo(() => {
+    const s = new Set<number>();
+    allConcerts.forEach((c) => {
+      if (c.rok) s.add(c.rok);
     });
-    const { totalKm, farthest, artistKmSorted } = computeDistances(list, settings.hometown_coords, cityCoords);
-    const [tA, tAC] = topEntry(byA);
-    const [tC, tCC] = topEntry(byC);
-    const [tG] = topEntry(byG);
-    const [tCr] = topEntry(byCr);
-    const topKm = artistKmSorted[0] || ["—", 0];
-    const countries = new Set(list.map((c) => c.kraj).filter(Boolean)).size;
-    return { count: list.length, countries, totalKm, farthest, tA, tAC, tC, tCC, tG, tCr, topKm };
+    return [...s].sort((a, b) => b - a);
+  }, [allConcerts]);
+
+  const summary = useMemo(() => {
+    const list =
+      selectedYear === "all"
+        ? allConcerts
+        : allConcerts.filter((c) => String(c.rok) === selectedYear);
+
+    const artistMap = new Map<string, number>();
+    const cityMap = new Map<string, number>();
+    const countrySet = new Set<string>();
+    const eventSet = new Set<string>();
+    const genreMap = new Map<string, number>();
+    const countedTrips = new Set<string>();
+    const home = settings.hometown_coords || [52.4064, 16.9252];
+    let totalKm = 0;
+
+    for (const c of list) {
+      if (c.artysta) artistMap.set(c.artysta, (artistMap.get(c.artysta) || 0) + 1);
+      if (c.miasto) cityMap.set(c.miasto, (cityMap.get(c.miasto) || 0) + 1);
+      if (c.kraj) countrySet.add(c.kraj.toLowerCase());
+      if (c.event) eventSet.add(`${c.event}|${c.rok || ""}`);
+      if (c.gatunek) genreMap.set(c.gatunek, (genreMap.get(c.gatunek) || 0) + 1);
+
+      const coords = getCityCoords(c.miasto, cityCoords);
+      const tk = `${c.rok}|${c.event}|${(c.miasto || "").toLowerCase()}`;
+      if (coords && !countedTrips.has(tk)) {
+        countedTrips.add(tk);
+        const d = haversineKm(home[0], home[1], coords[0], coords[1]);
+        if (d > 15) totalKm += Math.round(d * 2);
+      }
+    }
+
+    const topArtists = [...artistMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const topCities = [...cityMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const topGenre = [...genreMap.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "Live Music";
+
+    return {
+      totalConcerts: list.length,
+      uniqueArtists: artistMap.size,
+      uniqueEvents: eventSet.size,
+      uniqueCities: cityMap.size,
+      uniqueCountries: countrySet.size,
+      totalKm,
+      topArtists,
+      topCities,
+      topGenre,
+    };
   }, [allConcerts, selectedYear, settings.hometown_coords, cityCoords]);
 
-  const buildDefaultTiles = () => {
-    const cardW = 442, cardH = 264, gap = 36, startX = 80, startY = 560;
-    const raw = [
-      { id: "t1", lbl: "TOP ARTYSTA", val: stats.tA, sub: `${stats.tAC}× na żywo` },
-      { id: "t2", lbl: "KM ZA ARTYSTĄ", val: String(stats.topKm[0]), sub: `${Number(stats.topKm[1]).toLocaleString("pl-PL")} km` },
-      { id: "t3", lbl: "TOP MIASTO", val: stats.tC, sub: `${stats.tCC} koncertów` },
-      { id: "t4", lbl: "TOP GATUNEK", val: stats.tG, sub: "ulubione brzmienie" },
-      { id: "t5", lbl: "NAJWIERNIEJSZA EKIPA", val: stats.tCr, sub: "wspólne wyjazdy" },
-      { id: "t6", lbl: "NAJDALSZA PODRÓŻ", val: stats.farthest.city, sub: `${stats.farthest.km.toLocaleString("pl-PL")} km` }
+  const drawCard = (canvas: HTMLCanvasElement) => {
+    const W = 1080;
+    const H = 1920;
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const pal = WRAPPED_STYLES[styleId];
+    const pad = 84;
+
+    // Tło + subtelna poświata
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const g1 = ctx.createRadialGradient(W * 0.85, H * 0.14, 40, W * 0.85, H * 0.14, 720);
+    g1.addColorStop(0, pal.glowA);
+    g1.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, W, H);
+
+    const g2 = ctx.createRadialGradient(W * 0.15, H * 0.85, 40, W * 0.15, H * 0.85, 700);
+    g2.addColorStop(0, pal.glowB);
+    g2.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtelna ramka edytorska
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(42, 42, W - 84, H - 84, 48);
+    ctx.stroke();
+
+    // Górna belka: logo FL + zakres lat
+    ctx.fillStyle = pal.surface;
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(pad, 108, 86, 86, 22);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = pal.accent;
+    ctx.beginPath();
+    ctx.arc(pad + 64, 130, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = pal.text;
+    ctx.font = "800 34px Syne, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("FL", pad + 43, 154);
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = pal.text;
+    ctx.font = "800 34px Syne, system-ui, sans-serif";
+    ctx.fillText("FEST LIFE", pad + 110, 138);
+
+    ctx.fillStyle = pal.muted;
+    ctx.font = "600 22px system-ui, sans-serif";
+    ctx.fillText(
+      selectedYear === "all" ? "ARCHIWUM KONCERTOWE" : `PODSUMOWANIE ${selectedYear}`,
+      pad + 110,
+      174
+    );
+
+    // Pigułka roku po prawej
+    const yearBadge = selectedYear === "all" ? "ALL TIME" : selectedYear;
+    ctx.font = "700 24px ui-monospace, monospace";
+    const ybw = ctx.measureText(yearBadge).width + 48;
+    ctx.fillStyle = pal.surface;
+    ctx.strokeStyle = pal.border;
+    ctx.beginPath();
+    ctx.roundRect(W - pad - ybw, 122, ybw, 56, 28);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = pal.accent;
+    ctx.textAlign = "center";
+    ctx.fillText(yearBadge, W - pad - ybw / 2, 151);
+
+    // Sekcja Hero: Łączna liczba koncertów
+    ctx.textAlign = "left";
+    ctx.fillStyle = pal.muted;
+    ctx.font = "600 26px system-ui, sans-serif";
+    ctx.fillText("KONCERTY NA ŻYWO", pad, 290);
+
+    ctx.fillStyle = pal.text;
+    ctx.font = "800 184px Syne, system-ui, sans-serif";
+    ctx.fillText(String(summary.totalConcerts), pad, 412);
+
+    ctx.fillStyle = pal.muted;
+    ctx.font = "500 28px system-ui, sans-serif";
+    ctx.fillText(
+      `${summary.uniqueArtists} artystów  •  ${summary.uniqueEvents} wydarzeń  •  ${summary.topGenre}`,
+      pad,
+      516
+    );
+
+    // 3 kafelki metryk podróży
+    const gap = 22;
+    const tileW = (W - pad * 2 - gap * 2) / 3;
+    const tileY = 580;
+    const tiles = [
+      { label: "DYSTANS", val: `${summary.totalKm.toLocaleString("pl-PL")} km` },
+      { label: "MIASTA", val: String(summary.uniqueCities) },
+      { label: "KRAJE", val: String(summary.uniqueCountries) },
     ];
-    return raw.map((r, i) => ({
-      ...r,
-      on: true,
-      x: startX + (i % 2) * (cardW + gap),
-      y: startY + Math.floor(i / 2) * (cardH + gap),
-      scaleX: 1,
-      scaleY: 1,
-      rotation: 0
-    }));
-  };
+    tiles.forEach((t, i) => {
+      const tx = pad + i * (tileW + gap);
+      ctx.fillStyle = pal.surface;
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(tx, tileY, tileW, 178, 28);
+      ctx.fill();
+      ctx.stroke();
 
-  useEffect(() => {
-    setSubtitle(selectedYear === "all" ? "WRAPPED • CAŁA HISTORIA" : `WRAPPED • SEZON ${selectedYear}`);
-    setTiles(buildDefaultTiles());
-    setSelectedId(null);
-  }, [selectedYear, stats.count, settings.hometown]);
+      ctx.textAlign = "left";
+      ctx.fillStyle = pal.muted;
+      ctx.font = "700 20px ui-monospace, monospace";
+      ctx.fillText(t.label, tx + 28, tileY + 46);
 
-  // Attach Konva Transformer to selected tile
-  useEffect(() => {
-    const tr = trRef.current;
-    if (!tr) return;
-    if (selectedId && nodeRefs.current[selectedId]) {
-      tr.nodes([nodeRefs.current[selectedId]!]);
-      tr.getLayer()?.batchDraw();
+      const fs = fitFont(ctx, t.val, tileW - 56, 52, 30, 800);
+      ctx.fillStyle = pal.text;
+      ctx.font = `800 ${fs}px Syne, system-ui, sans-serif`;
+      ctx.fillText(t.val, tx + 28, tileY + 118);
+    });
+
+    // Karta TOP 5 ARTYŚCI
+    const artY = 805;
+    const artH = 560;
+    ctx.fillStyle = pal.surface;
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(pad, artY, W - pad * 2, artH, 36);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = pal.accent;
+    ctx.font = "700 22px ui-monospace, monospace";
+    ctx.fillText("TOP ARTYŚCI NA ŻYWO", pad + 42, artY + 56);
+
+    if (summary.topArtists.length === 0) {
+      ctx.fillStyle = pal.muted;
+      ctx.font = "500 28px system-ui, sans-serif";
+      ctx.fillText("Brak koncertów w tym okresie", pad + 42, artY + 150);
     } else {
-      tr.nodes([]);
-      tr.getLayer()?.batchDraw();
-    }
-  }, [selectedId, tiles]);
+      const maxA = summary.topArtists[0][1] || 1;
+      summary.topArtists.forEach(([name, count], idx) => {
+        const rowY = artY + 118 + idx * 84;
+        ctx.fillStyle = pal.muted;
+        ctx.font = "700 24px ui-monospace, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText(`0${idx + 1}`, pad + 42, rowY + 12);
 
-  // Animation loop when video background is active
+        const clipped = name.length > 26 ? `${name.slice(0, 24)}…` : name;
+        const nSize = fitFont(ctx, clipped, W - pad * 2 - 240, 34, 24, 800);
+        ctx.fillStyle = pal.text;
+        ctx.font = `800 ${nSize}px Syne, system-ui, sans-serif`;
+        ctx.fillText(clipped, pad + 106, rowY + 10);
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = pal.accent;
+        ctx.font = "700 28px ui-monospace, monospace";
+        ctx.fillText(`${count}×`, W - pad - 42, rowY + 10);
+
+        // Minimalistyczny pasek proporcji
+        const barX = pad + 106;
+        const barW = W - pad * 2 - 148;
+        ctx.fillStyle = pal.border;
+        ctx.beginPath();
+        ctx.roundRect(barX, rowY + 38, barW, 8, 4);
+        ctx.fill();
+
+        ctx.fillStyle = pal.accent;
+        ctx.beginPath();
+        ctx.roundRect(barX, rowY + 38, Math.max(24, (barW * count) / maxA), 8, 4);
+        ctx.fill();
+      });
+    }
+
+    // Karta TOP MIASTA
+    const cityY = 1410;
+    const cityH = 290;
+    ctx.fillStyle = pal.surface;
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(pad, cityY, W - pad * 2, cityH, 36);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = pal.muted;
+    ctx.font = "700 22px ui-monospace, monospace";
+    ctx.fillText("NAJCZĘSTSZE MIASTA", pad + 42, cityY + 54);
+
+    const cityTileW = (W - pad * 2 - 84 - 20) / 2;
+    summary.topCities.forEach(([city, cnt], idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cx = pad + 42 + col * (cityTileW + 20);
+      const cy = cityY + 86 + row * 90;
+
+      ctx.fillStyle = pal.bg;
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cityTileW, 74, 20);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = pal.text;
+      ctx.font = "700 26px system-ui, sans-serif";
+      const label = city.length > 16 ? `${city.slice(0, 14)}…` : city;
+      ctx.fillText(label, cx + 22, cy + 39);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = pal.accent;
+      ctx.font = "700 24px ui-monospace, monospace";
+      ctx.fillText(String(cnt), cx + cityTileW - 22, cy + 39);
+    });
+
+    // Stopka
+    ctx.textAlign = "center";
+    ctx.fillStyle = pal.muted;
+    ctx.font = "600 22px ui-monospace, monospace";
+    ctx.fillText(
+      `BAZA: ${settings.hometown.toUpperCase()}  •  FEST LIFE`,
+      W / 2,
+      H - 110
+    );
+  };
+
   useEffect(() => {
-    if (!open || bgType !== "video" || !bgVideoEl) return;
-    let raf = 0;
-    const step = () => {
-      stageRef.current?.batchDraw();
-      setVideoFrameTick((t) => (t + 1) % 10000);
-      raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [open, bgType, bgVideoEl]);
+    if (!open || !previewCanvasRef.current) return;
+    drawCard(previewCanvasRef.current);
+  }, [open, selectedYear, styleId, summary, settings.hometown]);
 
-  const clearMedia = () => {
-    if (bgVideoEl) {
-      try { bgVideoEl.pause(); } catch (_) {}
-    }
-    if (bgUrlRef.current) {
-      URL.revokeObjectURL(bgUrlRef.current);
-      bgUrlRef.current = "";
-    }
-    setBgVideoEl(null);
-    setBgImageEl(null);
-    setBgType("none");
-    setBgZoom(1);
-    setBgPos({ x: 0, y: 0 });
-  };
-
-  const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    clearMedia();
-    const url = URL.createObjectURL(file);
-    bgUrlRef.current = url;
-
-    if (file.type.startsWith("video/")) {
-      const vid = document.createElement("video");
-      vid.src = url;
-      vid.muted = true;
-      vid.loop = true;
-      vid.playsInline = true;
-      vid.crossOrigin = "anonymous";
-      vid.onloadeddata = () => {
-        setBgVideoEl(vid);
-        setBgType("video");
-        vid.play().catch(() => {});
-        toast.success("Dodano filmik w tle — możesz przesuwać kafelki palcem!");
-      };
-    } else {
-      const img = new window.Image();
-      img.onload = () => {
-        setBgImageEl(img);
-        setBgType("image");
-        toast.success("Dodano zdjęcie w tle — kliknij kafelek, aby przesunąć lub obrócić!");
-      };
-      img.src = url;
-    }
-    e.target.value = "";
-  };
-
-  const exportPNG = () => {
-    setSelectedId(null);
-    setTimeout(() => {
-      const stage = stageRef.current;
-      if (!stage) return;
-      const dataUrl = stage.toDataURL({ pixelRatio: 1 / PREVIEW_SCALE });
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = `Fest_Life_Wrapped_${selectedYear}_9x16.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      toast.success("Zapisano kartę Wrapped 9:16 (1080×1920 HD)!");
-    }, 60);
-  };
-
-  const exportVideo = async () => {
-    if (bgType !== "video" || !bgVideoEl || !stageRef.current) return;
-    setSelectedId(null);
-    const canvas = stageRef.current.toCanvas({ pixelRatio: 1 / PREVIEW_SCALE });
-    const stageCanvas = stageRef.current.container().querySelector("canvas");
-    if (!stageCanvas || typeof MediaRecorder === "undefined" || !(stageCanvas as any).captureStream) {
-      toast.error("Twoja przeglądarka nie obsługuje nagrywania wideo z canvasu.");
-      return;
-    }
-    void canvas;
-    const mime = MediaRecorder.isTypeSupported("video/mp4")
-      ? "video/mp4"
-      : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-      ? "video/webm;codecs=vp9"
-      : "video/webm";
-    const ext = mime.includes("mp4") ? "mp4" : "webm";
-    const durMs = Math.min(12000, Math.max(3000, Math.round((bgVideoEl.duration || 6) * 1000)));
-
+  const handleDownload = async () => {
+    if (exporting) return;
+    setExporting(true);
     try {
-      setRecording(true);
-      toast.info(`Nagrywam animowane Stories (${Math.round(durMs / 1000)}s)...`);
-      bgVideoEl.currentTime = 0;
-      await bgVideoEl.play();
-      const stream = (stageCanvas as any).captureStream(30);
-      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
-      recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: mime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `Fest_Life_Wrapped_${selectedYear}_Stories.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        setRecording(false);
-        toast.success(`Zapisano wideo Wrapped (.${ext})!`);
-      };
-      recorder.start();
-      setTimeout(() => { if (recorder.state !== "inactive") recorder.stop(); }, durMs);
-    } catch (e: any) {
-      setRecording(false);
-      toast.error("Błąd nagrywania: " + e.message);
+      const out = document.createElement("canvas");
+      drawCard(out);
+      const filename = `Fest_Life_Wrapped_${selectedYear}_${styleId}.png`;
+      const mode = await downloadCanvasPng(out, filename);
+      toast.success(
+        mode === "shared"
+          ? "Wybierz „Zachowaj obrazek” na liście udostępniania!"
+          : "Pobrano kartę Wrapped 9:16 PNG!"
+      );
+    } catch {
+      toast.error("Nie udało się zapisać karty Wrapped.");
+    } finally {
+      setExporting(false);
     }
   };
-
-  // Compute cover dimensions for bg image/video
-  const mediaEl = bgType === "video" ? bgVideoEl : bgType === "image" ? bgImageEl : null;
-  let mediaProps = { x: 0, y: 0, width: LOGICAL_W, height: LOGICAL_H };
-  if (mediaEl) {
-    const mw = (mediaEl as HTMLVideoElement).videoWidth || (mediaEl as HTMLImageElement).naturalWidth || LOGICAL_W;
-    const mh = (mediaEl as HTMLVideoElement).videoHeight || (mediaEl as HTMLImageElement).naturalHeight || LOGICAL_H;
-    const coverScale = Math.max(LOGICAL_W / mw, LOGICAL_H / mh) * bgZoom;
-    const dw = mw * coverScale;
-    const dh = mh * coverScale;
-    mediaProps = {
-      x: (LOGICAL_W - dw) / 2 + bgPos.x,
-      y: (LOGICAL_H - dh) / 2 + bgPos.y,
-      width: dw,
-      height: dh
-    };
-  }
-  void videoFrameTick;
 
   return (
     <BottomSheet
       open={open}
       onOpenChange={onOpenChange}
       title="Wrapped Studio 9:16"
-      description="Przesuwaj, skaluj i obracaj kafelki bezpośrednio na karcie — jak w Instagram Stories"
-      maxWidthClass="max-w-4xl"
+      description="Wygeneruj minimalistyczną kartę 1080×1920 na Instagram Stories"
+      maxWidthClass="max-w-lg"
     >
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-[310px_1fr]">
-        {/* LEFT: Interactive Konva 9:16 Stage */}
-        <div className="flex flex-col items-center gap-3">
-          <div className="overflow-hidden rounded-[20px] border border-[var(--border-strong)] shadow-2xl">
-            <Stage
-              ref={stageRef}
-              width={PREVIEW_W}
-              height={PREVIEW_H}
-              scaleX={PREVIEW_SCALE}
-              scaleY={PREVIEW_SCALE}
-              onMouseDown={(e) => {
-                if (e.target === e.target.getStage() || e.target.name() === "bg-layer") {
-                  setSelectedId(null);
-                }
-              }}
-              onTouchStart={(e) => {
-                if (e.target === e.target.getStage() || e.target.name() === "bg-layer") {
-                  setSelectedId(null);
-                }
-              }}
-            >
-              <Layer>
-                {/* Background Fill */}
-                <Rect name="bg-layer" x={0} y={0} width={LOGICAL_W} height={LOGICAL_H} fill={profile.bg} />
-
-                {/* Photo or Video Background (draggable!) */}
-                {mediaEl && (
-                  <KonvaImage
-                    name="bg-layer"
-                    image={mediaEl}
-                    x={mediaProps.x}
-                    y={mediaProps.y}
-                    width={mediaProps.width}
-                    height={mediaProps.height}
-                  />
-                )}
-
-                {/* Ambient dim overlay */}
-                {mediaEl && (
-                  <Rect
-                    name="bg-layer"
-                    x={0}
-                    y={0}
-                    width={LOGICAL_W}
-                    height={LOGICAL_H}
-                    fill="#000000"
-                    opacity={dimPct / 100}
-                  />
-                )}
-
-                {/* Brand Monogram & Header */}
-                <Group x={80} y={110} draggable>
-                  <Rect
-                    width={92}
-                    height={92}
-                    cornerRadius={24}
-                    fill={profile.surface}
-                    opacity={0.94}
-                    stroke={profile.accent}
-                    strokeWidth={3.5}
-                  />
-                  <Circle x={72} y={22} radius={6} fill={profile.accent} />
-                  <Text
-                    x={0}
-                    y={24}
-                    width={92}
-                    align="center"
-                    text="FL"
-                    fontFamily="Syne"
-                    fontStyle="800"
-                    fontSize={40}
-                    fill={profile.text}
-                  />
-                  <Text
-                    x={116}
-                    y={10}
-                    width={780}
-                    text={title}
-                    fontFamily="Syne"
-                    fontStyle="800"
-                    fontSize={52}
-                    fill={mediaEl ? "#FFFFFF" : profile.text}
-                    ellipsis
-                    wrap="none"
-                  />
-                  <Text
-                    x={118}
-                    y={68}
-                    width={780}
-                    text={subtitle}
-                    fontFamily="JetBrains Mono"
-                    fontStyle="600"
-                    fontSize={22}
-                    fill={mediaEl ? "rgba(255,255,255,0.82)" : profile.muted}
-                    ellipsis
-                    wrap="none"
-                  />
-                </Group>
-
-                {/* Hero Number (draggable) */}
-                <Group x={80} y={290} draggable>
-                  <Text
-                    text={String(stats.count)}
-                    fontFamily="Syne"
-                    fontStyle="800"
-                    fontSize={132}
-                    fill={mediaEl ? "#FFFFFF" : profile.text}
-                  />
-                  <Text
-                    y={142}
-                    width={920}
-                    text={`koncertów w ${stats.countries} krajach • ${stats.totalKm.toLocaleString("pl-PL")} km`}
-                    fontFamily="Space Grotesk"
-                    fontStyle="600"
-                    fontSize={32}
-                    fill={mediaEl ? "rgba(255,255,255,0.88)" : profile.muted}
-                  />
-                </Group>
-
-                {/* Draggable, Resizable, Rotatable Stat Tiles */}
-                {tiles
-                  .filter((t) => t.on)
-                  .map((t) => (
-                    <Group
-                      key={t.id}
-                      ref={(node) => { nodeRefs.current[t.id] = node; }}
-                      x={t.x}
-                      y={t.y}
-                      scaleX={t.scaleX}
-                      scaleY={t.scaleY}
-                      rotation={t.rotation}
-                      draggable
-                      onClick={() => setSelectedId(t.id)}
-                      onTap={() => setSelectedId(t.id)}
-                      onDragEnd={(e) => {
-                        setTiles((prev) =>
-                          prev.map((item) =>
-                            item.id === t.id ? { ...item, x: e.target.x(), y: e.target.y() } : item
-                          )
-                        );
-                      }}
-                      onTransformEnd={(e) => {
-                        const node = e.target;
-                        setTiles((prev) =>
-                          prev.map((item) =>
-                            item.id === t.id
-                              ? {
-                                  ...item,
-                                  x: node.x(),
-                                  y: node.y(),
-                                  scaleX: node.scaleX(),
-                                  scaleY: node.scaleY(),
-                                  rotation: node.rotation()
-                                }
-                              : item
-                          )
-                        );
-                      }}
-                    >
-                      <Rect
-                        width={442}
-                        height={264}
-                        cornerRadius={30}
-                        fill={profile.surface}
-                        opacity={tileOp / 100}
-                        stroke={profile.accent}
-                        strokeWidth={2}
-                      />
-                      <Text
-                        x={28}
-                        y={32}
-                        width={386}
-                        text={t.lbl}
-                        fontFamily="JetBrains Mono"
-                        fontStyle="700"
-                        fontSize={18}
-                        fill={profile.accent2}
-                        ellipsis
-                        wrap="none"
-                      />
-                      <Text
-                        x={28}
-                        y={82}
-                        width={386}
-                        height={110}
-                        text={t.val || "—"}
-                        fontFamily="Syne"
-                        fontStyle="800"
-                        fontSize={t.val.length > 14 ? 30 : 38}
-                        lineHeight={1.15}
-                        fill={profile.text}
-                        ellipsis
-                      />
-                      <Text
-                        x={28}
-                        y={204}
-                        width={386}
-                        text={t.sub}
-                        fontFamily="Space Grotesk"
-                        fontStyle="500"
-                        fontSize={22}
-                        fill={profile.muted}
-                        ellipsis
-                        wrap="none"
-                      />
-                    </Group>
-                  ))}
-
-                {/* Footer */}
-                <Text
-                  x={80}
-                  y={1790}
-                  width={920}
-                  align="center"
-                  text={footer}
-                  fontFamily="JetBrains Mono"
-                  fontStyle="600"
-                  fontSize={24}
-                  fill={mediaEl ? "rgba(255,255,255,0.85)" : profile.muted}
-                  ellipsis
-                  wrap="none"
-                />
-
-                <Transformer
-                  ref={trRef}
-                  rotateEnabled
-                  enabledAnchors={["top-left", "top-right", "bottom-left", "bottom-right"]}
-                  borderStroke={profile.accent}
-                  anchorStroke={profile.accent}
-                  anchorFill="#FFFFFF"
-                  anchorSize={16}
-                />
-              </Layer>
-            </Stage>
-          </div>
-
-          <div className="flex w-[300px] gap-2">
-            <button type="button" onClick={exportPNG} className="fl-btn fl-btn-primary flex-1 !text-xs">
-              <IconDownload size={15} stroke={1.75} /> Pobierz PNG (HD)
-            </button>
-            {bgType === "video" && (
-              <button
-                type="button"
-                disabled={recording}
-                onClick={exportVideo}
-                className="fl-btn flex-1 !text-xs"
-              >
-                <IconVideo size={15} stroke={1.75} /> {recording ? "Nagrywam..." : "Wideo"}
-              </button>
-            )}
-          </div>
-          <p className="text-center text-[11px] text-[var(--text-muted)]">
-            Dotknij dowolny kafelek na podglądzie, aby go przesunąć, powiększyć lub obrócić.
-          </p>
-        </div>
-
-        {/* RIGHT: Studio Controls */}
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="space-y-4 pb-4">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-muted)]">
+              Zakres czasu
+            </label>
             <select
+              className="fl-input w-full text-xs"
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
-              className="fl-input !py-2 !text-xs"
             >
-              <option value="all">Cała historia</option>
+              <option value="all">Wszystkie lata ({allConcerts.length})</option>
               {years.map((y) => (
                 <option key={y} value={String(y)}>
-                  Sezon {y}
+                  Rok {y}
                 </option>
               ))}
             </select>
-
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="fl-btn fl-btn-primary !text-xs"
-            >
-              <IconPhoto size={15} stroke={1.75} /> Zdjęcie / Filmik w tle
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,video/*"
-              onChange={handleUpload}
-              className="hidden"
-            />
-
-            {bgType !== "none" && (
-              <button type="button" onClick={clearMedia} className="fl-btn fl-btn-danger !text-xs">
-                <IconTrash size={14} stroke={1.75} /> Usuń tło
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => { setTiles(buildDefaultTiles()); setSelectedId(null); }}
-              className="fl-btn !text-xs"
-              title="Resetuj układ kafelków"
-            >
-              <IconRefresh size={14} stroke={1.75} /> Reset układu
-            </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5 text-xs">
-            <label className="flex flex-col gap-1 text-[var(--text-muted)]">
-              Przyciemnienie tła: <strong className="text-[var(--text)]">{dimPct}%</strong>
-              <input
-                type="range"
-                min={0}
-                max={85}
-                value={dimPct}
-                onChange={(e) => setDimPct(Number(e.target.value))}
-                className="accent-[var(--accent)]"
-              />
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[var(--text-muted)]">
+              Styl karty
             </label>
-            <label className="flex flex-col gap-1 text-[var(--text-muted)]">
-              Widoczność kafelków: <strong className="text-[var(--text)]">{tileOp}%</strong>
-              <input
-                type="range"
-                min={15}
-                max={98}
-                value={tileOp}
-                onChange={(e) => setTileOp(Number(e.target.value))}
-                className="accent-[var(--accent)]"
-              />
-            </label>
-            {bgType !== "none" && (
-              <>
-                <label className="flex flex-col gap-1 text-[var(--text-muted)]">
-                  Zoom tła: <strong className="text-[var(--text)]">{Math.round(bgZoom * 100)}%</strong>
-                  <input
-                    type="range"
-                    min={100}
-                    max={200}
-                    value={Math.round(bgZoom * 100)}
-                    onChange={(e) => setBgZoom(Number(e.target.value) / 100)}
-                    className="accent-[var(--accent)]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-[var(--text-muted)]">
-                  Pozycja Y tła: <strong className="text-[var(--text)]">{Math.round(bgPos.y)}px</strong>
-                  <input
-                    type="range"
-                    min={-500}
-                    max={500}
-                    value={bgPos.y}
-                    onChange={(e) => setBgPos((p) => ({ ...p, y: Number(e.target.value) }))}
-                    className="accent-[var(--accent)]"
-                  />
-                </label>
-              </>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Tytuł
-              </label>
-              <input className="fl-input w-full !py-1.5 !text-xs" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <div className="grid grid-cols-3 gap-1">
+              {(Object.keys(WRAPPED_STYLES) as WrappedStyleId[]).map((sid) => (
+                <button
+                  key={sid}
+                  type="button"
+                  onClick={() => setStyleId(sid)}
+                  className={`rounded-xl border px-2 py-2 text-[11px] font-semibold transition-colors ${
+                    styleId === sid
+                      ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                      : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {WRAPPED_STYLES[sid].label.split(" ")[0]}
+                </button>
+              ))}
             </div>
-            <div>
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Podtytuł
-              </label>
-              <input className="fl-input w-full !py-1.5 !text-xs" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Stopka
-              </label>
-              <input className="fl-input w-full !py-1.5 !text-xs" value={footer} onChange={(e) => setFooter(e.target.value)} />
-            </div>
-          </div>
-
-          <div className="space-y-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-              Edycja kafelków
-            </div>
-            {tiles.map((t, idx) => (
-              <div key={t.id} className="grid grid-cols-[auto_1fr_1fr] items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={t.on}
-                  onChange={(e) =>
-                    setTiles((prev) => prev.map((it, i) => (i === idx ? { ...it, on: e.target.checked } : it)))
-                  }
-                  className="h-4 w-4 accent-[var(--accent)]"
-                />
-                <input
-                  className="fl-input !py-1.5 !text-xs min-w-0"
-                  value={t.lbl}
-                  onChange={(e) =>
-                    setTiles((prev) => prev.map((it, i) => (i === idx ? { ...it, lbl: e.target.value } : it)))
-                  }
-                />
-                <input
-                  className="fl-input !py-1.5 !text-xs min-w-0"
-                  value={t.val}
-                  onChange={(e) =>
-                    setTiles((prev) => prev.map((it, i) => (i === idx ? { ...it, val: e.target.value } : it)))
-                  }
-                />
-              </div>
-            ))}
           </div>
         </div>
+
+        {/* Podgląd 9:16 na żywo */}
+        <div className="flex justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
+          <canvas
+            ref={previewCanvasRef}
+            className="max-h-[46vh] w-auto rounded-2xl shadow-2xl"
+            style={{ aspectRatio: "9 / 16" }}
+          />
+        </div>
+
+        <button
+          type="button"
+          disabled={exporting}
+          onClick={handleDownload}
+          className="fl-btn fl-btn-primary w-full justify-center"
+        >
+          <IconDownload size={16} />
+          {exporting ? "Generowanie PNG..." : "Pobierz kartę Wrapped 9:16 (PNG)"}
+        </button>
+
+        <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-[var(--text-muted)]">
+          <IconSparkles size={13} className="text-[var(--accent)]" />
+          Na iPhonie otworzy się natywne okno udostępniania — kliknij „Zachowaj obrazek”.
+        </p>
       </div>
     </BottomSheet>
   );

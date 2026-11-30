@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   IconArrowUpRight,
+  IconAward,
   IconCalendarEvent,
   IconCheck,
   IconClock,
   IconCrown,
   IconFlame,
   IconHeart,
+  IconLayoutGrid,
+  IconList,
   IconMapPin,
   IconMessageCircle,
   IconMusic,
@@ -36,6 +39,7 @@ import {
 import { BottomSheet } from "./ui/BottomSheet";
 import { SegmentedControl } from "./ui/SmoothControls";
 import { VisibilityBadge, VisibilityPicker } from "./ui/VisibilityPicker";
+import { PassportCard } from "./PassportCard";
 
 interface FriendsViewProps {
   isCloud: boolean;
@@ -53,6 +57,7 @@ interface FriendsViewProps {
 
 type ReactionKey = "fire" | "heart" | "music";
 type JoinStatus = "none" | "pending" | "accepted" | "declined";
+type ProfileDrawerTab = "overview" | "concerts" | "media" | "passport";
 
 interface ReactionSummary {
   reaction: ReactionKey;
@@ -75,7 +80,7 @@ interface FeedItem {
   user_id: string;
   username: string;
   display_name: string;
-  hometown: string;
+  hometown?: string;
   avatar_url?: string;
   is_me?: boolean;
   artysta: string;
@@ -97,7 +102,8 @@ interface LeaderboardRow {
   user_id: string;
   username: string;
   display_name: string;
-  hometown: string;
+  hometown?: string;
+  avatar_url?: string;
   is_me: boolean;
   concerts_count: number;
   artists_count: number;
@@ -121,7 +127,8 @@ interface LoadedFriendProfile {
     username: string;
     display_name: string;
     bio: string;
-    hometown: string;
+    hometown?: string;
+    avatar_url?: string;
   };
   concerts: FriendConcertItem[];
   sharedMedia: FriendSharedMedia[];
@@ -169,8 +176,11 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [lbLoading, setLbLoading] = useState(false);
 
+  // Profil znajomego (Strava / Instagram style)
   const [previewProfile, setPreviewProfile] = useState<LoadedFriendProfile | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [profileTab, setProfileTab] = useState<ProfileDrawerTab>("overview");
+  const [profileConcertQuery, setProfileConcertQuery] = useState("");
   const [mediaLightbox, setMediaLightbox] = useState<{
     url: string;
     title: string;
@@ -394,6 +404,8 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     const sb = getSupabase();
     if (!sb || !username) return;
     setPreviewLoading(true);
+    setProfileTab("overview");
+    setProfileConcertQuery("");
     try {
       const { data, error } = await sb.rpc("get_public_profile", { p_username: username });
       if (error || !data?.profile) {
@@ -417,9 +429,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               event_key: em.event_key || "Wydarzenie",
             });
           }
-          if (sharedMedia.length >= 24) break;
+          if (sharedMedia.length >= 36) break;
         }
-        if (sharedMedia.length >= 24) break;
+        if (sharedMedia.length >= 36) break;
       }
 
       setPreviewProfile({
@@ -436,28 +448,43 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     if (!previewProfile) return null;
     const list = previewProfile.concerts;
     const artists = new Map<string, number>();
-    const cities = new Set<string>();
+    const cities = new Map<string, number>();
     const countries = new Set<string>();
     list.forEach((c) => {
       if (c.artysta) artists.set(c.artysta, (artists.get(c.artysta) || 0) + 1);
-      if (c.miasto) cities.add(c.miasto.toLowerCase());
+      if (c.miasto) cities.set(c.miasto, (cities.get(c.miasto) || 0) + 1);
       if (c.kraj) countries.add(c.kraj.toLowerCase());
     });
     const topArtists = Array.from(artists.entries())
       .sort((a, b) => b[1] - a[1])
+      .slice(0, 6);
+    const topCities = Array.from(cities.entries())
+      .sort((a, b) => b[1] - a[1])
       .slice(0, 5);
-    const recent = [...list]
-      .sort((a, b) => String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || "")))
-      .slice(0, 14);
+    const sortedConcerts = [...list].sort((a, b) =>
+      String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || ""))
+    );
     return {
       total: list.length,
       uniqueArtists: artists.size,
       uniqueCities: cities.size,
       uniqueCountries: countries.size,
       topArtists,
-      recent,
+      topCities,
+      sortedConcerts,
     };
   }, [previewProfile]);
+
+  const filteredProfileConcerts = useMemo(() => {
+    if (!previewStats) return [];
+    const q = profileConcertQuery.trim().toLowerCase();
+    if (!q) return previewStats.sortedConcerts;
+    return previewStats.sortedConcerts.filter((c) =>
+      `${c.artysta} ${c.event} ${c.miasto} ${c.kraj} ${c.data || c.rok}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [previewStats, profileConcertQuery]);
 
   const renderJoinButton = (
     concertId: number,
@@ -511,20 +538,20 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   return (
     <div className="space-y-4 pb-6">
       <div className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div>
+        <div className="min-w-0">
           <h2 className="font-display text-lg font-extrabold tracking-tight">Społeczność & Znajomi</h2>
-          <p className="text-xs text-[var(--text-muted)]">
+          <p className="truncate text-xs text-[var(--text-muted)]">
             Obserwujesz <strong className="text-[var(--text)]">{followingList.length}</strong>{" "}
             {followingList.length === 1 ? "osobę" : "osób"}
-            {currentUsername ? ` • Twój nick: @${currentUsername}` : " • Ustaw swój @nick w profilu"}
+            {currentUsername ? ` • @${currentUsername}` : " • Ustaw swój @nick w profilu"}
           </p>
         </div>
 
         <button
           type="button"
           onClick={onOpenSettings}
-          className="fl-btn !text-xs"
-          title="Ustawienia mojego profilu, Hometown, Motyw, Bucket List"
+          className="fl-btn shrink-0 !text-xs"
+          title="Ustawienia mojego profilu, Finanse, Paszport"
         >
           <IconSettings size={15} stroke={1.75} />
           Mój profil
@@ -566,7 +593,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubTab("profiles")}
-                className="fl-btn fl-btn-primary !px-3 !py-1 !text-xs shrink-0"
+                className="fl-btn fl-btn-primary shrink-0 !px-3 !py-1 !text-xs"
               >
                 <IconSearch size={13} /> Znajdź znajomych
               </button>
@@ -607,7 +634,11 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       className="flex min-w-0 items-center gap-3 text-left"
                     >
                       <div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] font-display text-xs font-extrabold">
-                        {item.avatar_url ? <img src={item.avatar_url} alt="" className="h-full w-full object-cover" /> : (item.display_name || item.username || "FL").slice(0, 2).toUpperCase()}
+                        {item.avatar_url ? (
+                          <img src={item.avatar_url} alt="" className="h-full w-full object-cover" />
+                        ) : (
+                          (item.display_name || item.username || "FL").slice(0, 2).toUpperCase()
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 truncate text-sm font-bold">
@@ -622,7 +653,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         </div>
                         <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                           {item.username ? `@${item.username}` : "Twój profil"}
-                          {item.hometown ? ` • ${item.hometown}` : ""}
                         </div>
                       </div>
                     </button>
@@ -812,7 +842,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           onChange={(e) =>
                             setCommentDrafts((prev) => ({ ...prev, [cardKey]: e.target.value }))
                           }
-                          placeholder="Dodaj krótki komentarz (np. Też byłem pod sceną!)..."
+                          placeholder="Dodaj krótki komentarz..."
                           className="fl-input min-w-0 flex-1 !py-1.5 text-xs"
                         />
                         <button
@@ -836,7 +866,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         </div>
       )}
 
-      {/* 2. PROFILE I WYSZUKIWARKA */}
+      {/* 2. PROFILE I WYSZUKIWARKA (bez przycinanego Hometown) */}
       {subTab === "profiles" && (
         <div className="space-y-4">
           <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -886,7 +916,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                             {prof.display_name || `@${prof.username}`}
                           </div>
                           <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                            @{prof.username} {prof.hometown ? `• ${prof.hometown}` : ""}
+                            @{prof.username}
                           </div>
                         </div>
                       </button>
@@ -897,7 +927,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           onClick={() => openFriendDrawer(prof.username)}
                           className="fl-btn !px-2.5 !py-1 !text-xs"
                         >
-                          Podgląd
+                          Profil
                         </button>
                         {isFol ? (
                           <button
@@ -953,7 +983,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           {f.display_name || `@${f.username}`}
                         </div>
                         <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                          @{f.username} {f.hometown ? `• ${f.hometown}` : ""}
+                          @{f.username}
                         </div>
                       </div>
                     </button>
@@ -1076,26 +1106,96 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         </div>
       )}
 
-      {/* Szuflada Vaul: Podgląd profilu znajomego (ze zdjęciami/filmami i przyciskiem "Też byłem") */}
+      {/* =================================================================== */}
+      {/* SZUFLADA VAUL: ROZBUDOWANY PROFIL UŻYTKOWNIKA (STRAVA / INSTAGRAM)  */}
+      {/* =================================================================== */}
       <BottomSheet
         open={!!previewProfile}
         onOpenChange={(o) => !o && setPreviewProfile(null)}
         title={previewProfile?.profile.display_name || `@${previewProfile?.profile.username || ""}`}
-        description={
-          previewProfile
-            ? `@${previewProfile.profile.username}${
-                previewProfile.profile.hometown ? ` • ${previewProfile.profile.hometown}` : ""
-              }`
-            : ""
-        }
-        maxWidthClass="max-w-xl"
+        description={previewProfile ? `@${previewProfile.profile.username}` : ""}
+        maxWidthClass="max-w-2xl"
       >
         {previewProfile && previewStats && (
-          <div className="space-y-4">
-            {previewProfile.profile.bio && (
-              <p className="text-xs text-[var(--text-muted)]">{previewProfile.profile.bio}</p>
-            )}
+          <div className="space-y-4 pb-6">
+            {/* Nagłówek profilu z dużym awatarem i akcjami */}
+            <div className="flex flex-col gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3.5">
+                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-2 border-[var(--border-strong)] bg-[var(--surface)] shadow-sm">
+                  {previewProfile.profile.avatar_url ? (
+                    <img
+                      src={previewProfile.profile.avatar_url}
+                      alt={previewProfile.profile.display_name}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="grid h-full w-full place-items-center font-display text-lg font-extrabold">
+                      {(previewProfile.profile.display_name || previewProfile.profile.username)
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </div>
+                  )}
+                </div>
 
+                <div className="min-w-0">
+                  <div className="truncate font-display text-lg font-extrabold leading-tight">
+                    {previewProfile.profile.display_name || `@${previewProfile.profile.username}`}
+                  </div>
+                  <div className="font-mono text-xs text-[var(--accent)]">
+                    @{previewProfile.profile.username}
+                  </div>
+                  {previewProfile.profile.bio && (
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      {previewProfile.profile.bio}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {previewProfile.profile.id !== currentUserId &&
+                  (followingIds.has(previewProfile.profile.id) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleUnfollowWrap(previewProfile.profile.id)}
+                      className="fl-btn !px-3 !py-1.5 !text-xs"
+                    >
+                      <IconUserCheck size={14} /> Obserwujesz
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleFollowWrap(previewProfile.profile.id)}
+                      className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-xs"
+                    >
+                      <IconUserPlus size={14} /> Obserwuj
+                    </button>
+                  ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = previewProfile.profile.username;
+                    setPreviewProfile(null);
+                    onOpenConcertMatch(u);
+                  }}
+                  className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-xs"
+                >
+                  <IconTrophy size={14} /> Match 1v1
+                </button>
+
+                <a
+                  href={`${location.origin}${location.pathname}?u=${encodeURIComponent(
+                    previewProfile.profile.username
+                  )}`}
+                  className="fl-btn !px-3 !py-1.5 !text-xs"
+                >
+                  Mapa <IconArrowUpRight size={14} />
+                </a>
+              </div>
+            </div>
+
+            {/* 4 kafelki KPI */}
             <div className="grid grid-cols-4 gap-2">
               {[
                 { label: "Koncerty", val: previewStats.total },
@@ -1113,35 +1213,173 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               ))}
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const u = previewProfile.profile.username;
-                  setPreviewProfile(null);
-                  onOpenConcertMatch(u);
-                }}
-                className="fl-btn fl-btn-primary flex-1 justify-center !text-xs"
-              >
-                <IconTrophy size={14} /> Concert Match 1v1
-              </button>
-              <a
-                href={`${location.origin}${location.pathname}?u=${encodeURIComponent(
-                  previewProfile.profile.username
-                )}`}
-                className="fl-btn flex-1 justify-center !text-xs"
-              >
-                Pełna mapa <IconArrowUpRight size={14} />
-              </a>
+            {/* 4 zakładki profilu (Przegląd / Koncerty / Media / Paszport) */}
+            <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-1">
+              {(
+                [
+                  { id: "overview", label: "Przegląd", icon: <IconFlame size={14} /> },
+                  { id: "concerts", label: "Koncerty", icon: <IconList size={14} /> },
+                  { id: "media", label: "Media", icon: <IconLayoutGrid size={14} /> },
+                  { id: "passport", label: "Paszport", icon: <IconAward size={14} /> },
+                ] as { id: ProfileDrawerTab; label: string; icon: React.ReactNode }[]
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setProfileTab(t.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition-colors sm:flex-row sm:gap-1.5 sm:text-xs ${
+                    profileTab === t.id
+                      ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              ))}
             </div>
 
-            {/* Udostępnione zdjęcia i filmy znajomego */}
-            {previewProfile.sharedMedia.length > 0 && (
-              <div>
-                <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
-                  Udostępnione zdjęcia i filmy ({previewProfile.sharedMedia.length})
-                </h4>
-                <div className="flex gap-2 overflow-x-auto pb-1">
+            {/* TAB 1: PRZEGLĄD */}
+            {profileTab === "overview" && (
+              <div className="space-y-4">
+                {previewStats.topArtists.length > 0 && (
+                  <div>
+                    <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
+                      Top Artyści na żywo
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {previewStats.topArtists.map(([name, cnt]) => (
+                        <span
+                          key={name}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-xs font-semibold"
+                        >
+                          <IconMusic size={12} className="text-[var(--accent)]" />
+                          {name}
+                          <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                            {cnt}×
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {previewStats.topCities.length > 0 && (
+                  <div>
+                    <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
+                      Najczęstsze miasta
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {previewStats.topCities.map(([city, cnt]) => (
+                        <span
+                          key={city}
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-xs"
+                        >
+                          <IconMapPin size={12} className="text-[var(--accent)]" />
+                          {city}
+                          <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                            {cnt}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <h4 className="font-display text-xs font-bold text-[var(--text-muted)]">
+                      Ostatnia aktywność
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setProfileTab("concerts")}
+                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      Wszystkie ({previewStats.total}) →
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {previewStats.sortedConcerts.slice(0, 5).map((c, idx) => (
+                      <div
+                        key={c.id ?? idx}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">{c.artysta}</div>
+                          <div className="truncate text-[11px] text-[var(--text-muted)]">
+                            {c.event || "Koncert"} • {c.miasto} • {c.data || c.rok}
+                          </div>
+                        </div>
+                        {previewProfile.profile.id !== currentUserId &&
+                          renderJoinButton(
+                            c.id,
+                            c.artysta,
+                            c.event || "",
+                            previewProfile.profile.display_name || `@${previewProfile.profile.username}`,
+                            c.my_join_status
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: PEŁNA LISTA KONCERTÓW */}
+            {profileTab === "concerts" && (
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <IconSearch
+                    size={14}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                  />
+                  <input
+                    type="text"
+                    value={profileConcertQuery}
+                    onChange={(e) => setProfileConcertQuery(e.target.value)}
+                    placeholder="Szukaj w koncertach tego użytkownika..."
+                    className="fl-input w-full !pl-8 !py-1.5 text-xs"
+                  />
+                </div>
+
+                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+                  {filteredProfileConcerts.map((c, idx) => (
+                    <div
+                      key={c.id ?? idx}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <span className="truncate">{c.artysta}</span>
+                          {Number(c.ocena) > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px]">
+                              {c.ocena} <IconStarFilled size={10} className="text-amber-400" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                          {c.event || "Koncert"} • {c.miasto} • {c.data || c.rok}
+                        </div>
+                      </div>
+                      {previewProfile.profile.id !== currentUserId &&
+                        renderJoinButton(
+                          c.id,
+                          c.artysta,
+                          c.event || "",
+                          previewProfile.profile.display_name || `@${previewProfile.profile.username}`,
+                          c.my_join_status
+                        )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: SIATKA MEDIÓW (INSTAGRAM GRID) */}
+            {profileTab === "media" && (
+              previewProfile.sharedMedia.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2">
                   {previewProfile.sharedMedia.map((m, idx) => {
                     const isVid = isVideoMedia(m);
                     return (
@@ -1155,7 +1393,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                             isVideo: isVid,
                           })
                         }
-                        className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                        className="relative aspect-square w-full overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
                       >
                         {isVid ? (
                           <>
@@ -1167,7 +1405,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                               className="h-full w-full object-cover"
                             />
                             <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
-                              <IconPlayerPlay size={18} />
+                              <IconPlayerPlay size={22} />
                             </span>
                           </>
                         ) : (
@@ -1177,59 +1415,23 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     );
                   })}
                 </div>
-              </div>
+              ) : (
+                <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                  Ten użytkownik nie udostępnił jeszcze żadnych zdjęć ani filmów.
+                </p>
+              )
             )}
 
-            {previewStats.topArtists.length > 0 && (
-              <div>
-                <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
-                  Top Artyści na żywo
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {previewStats.topArtists.map(([name, cnt]) => (
-                    <span
-                      key={name}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-xs font-semibold"
-                    >
-                      <IconMusic size={12} className="text-[var(--accent)]" />
-                      {name}
-                      <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
-                        {cnt}×
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              </div>
+            {/* TAB 4: PASZPORT ODZNAK ZNAJOMEGO */}
+            {profileTab === "passport" && (
+              <PassportCard
+                compact
+                concerts={previewProfile.concerts}
+                ownerLabel={
+                  previewProfile.profile.display_name || `@${previewProfile.profile.username}`
+                }
+              />
             )}
-
-            <div>
-              <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
-                Ostatnie koncerty (możesz poprosić o dodanie do siebie)
-              </h4>
-              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
-                {previewStats.recent.map((c, idx) => (
-                  <div
-                    key={c.id ?? idx}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold">{c.artysta}</div>
-                      <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {c.event || "Koncert"} • {c.miasto} • {c.data || c.rok}
-                      </div>
-                    </div>
-                    {previewProfile.profile.id !== currentUserId &&
-                      renderJoinButton(
-                        c.id,
-                        c.artysta,
-                        c.event || "",
-                        previewProfile.profile.display_name || `@${previewProfile.profile.username}`,
-                        c.my_join_status
-                      )}
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         )}
       </BottomSheet>
@@ -1264,7 +1466,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                   Zaznacz, że byliśmy na tym koncercie razem
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Po akceptacji na obu profilach pojawi się informacja o wspólnym wyjściu.
+                  Po akceptacji na obu profilach pojawi się informacja o wspólnym wyjściu oraz wspólna galeria.
                 </div>
               </div>
             </label>

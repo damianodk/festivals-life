@@ -64,7 +64,7 @@ import {
 
 import { AuthScreen } from "./components/AuthScreen";
 import { StartView } from "./components/StartView";
-import { MapView } from "./components/MapView";
+import { MapView, type MapAudienceMode } from "./components/MapView";
 import { AddView } from "./components/AddView";
 import { EventsView, type BulkEventUpdatePayload } from "./components/EventsView";
 import { FriendsView } from "./components/FriendsView";
@@ -126,6 +126,8 @@ export default function App() {
   const [eventsMeta, setEventsMeta] = useState<Record<string, EventMeta>>({ ...INITIAL_EVENTS_META });
   const [bucketList, setBucketList] = useState<BucketItem[]>([]);
   const [tripExpenses, setTripExpenses] = useState<TripExpense[]>([]);
+  const [crewCovers, setCrewCovers] = useState<Record<string, string>>(() => { try { return JSON.parse(localStorage.getItem("festivals_life_crew_covers_v1") || "{}"); } catch { return {}; } });
+  const [mapAudience, setMapAudience] = useState<MapAudienceMode>("me");
   const [travelMeta, setTravelMeta] = useState<Record<string, TravelInfo>>(() => {
     try { return JSON.parse(localStorage.getItem(TRAVEL_KEY) || "{}"); } catch { return {}; }
   });
@@ -1588,6 +1590,8 @@ export default function App() {
                   switchTab("add");
                 }}
                 onUploadEventPhotos={handleUploadEventPhotos}
+                onUploadCrewCover={async (crewName: string, file: File) => { const u = await uploadMediaFile(file, "crew"); const next = { ...crewCovers, [crewName]: u.url }; setCrewCovers(next); localStorage.setItem("festivals_life_crew_covers_v1", JSON.stringify(next)); const sb = getSupabase(); if (storageMode === "supabase" && sb && currentUser) { await sb.from("crew_covers").upsert({ user_id: currentUser.id, crew_name: crewName, cover_path: u.path, cover_url: u.url, updated_at: new Date().toISOString() }, { onConflict: "user_id,crew_name" }); } toast.success("Zaktualizowano zdjęcie w tle ekipy!"); }}
+                onRemoveCrewCover={async (crewName: string) => { const next = { ...crewCovers }; delete next[crewName]; setCrewCovers(next); localStorage.setItem("festivals_life_crew_covers_v1", JSON.stringify(next)); const sb = getSupabase(); if (storageMode === "supabase" && sb && currentUser) { await sb.from("crew_covers").delete().eq("user_id", currentUser.id).eq("crew_name", crewName); } toast.info("Usunięto zdjęcie w tle ekipy."); }}
                 onOpenEvent={(eventKey: string) => {
                   setFocusedEventKey(eventKey);
                   switchTab("events");
@@ -1615,6 +1619,8 @@ export default function App() {
                 cityCoords={cityCoords}
                 theme={theme}
                 isPublicView={isPublicView}
+                audienceMode={mapAudience}
+                onAudienceModeChange={setMapAudience}
               />
             )}
 
@@ -1640,7 +1646,7 @@ export default function App() {
             )}
 
             {activeTab === "events" && (
-              <EventsView
+              <EventsView crewCovers={crewCovers}
                 allConcerts={allConcerts}
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
@@ -1726,6 +1732,9 @@ export default function App() {
                 defaultVisibility={defaultVisibility}
                 defaultCurrency={defaultCurrency}
                 settings={settings}
+                cityCoords={cityCoords}
+                eventsMeta={eventsMeta}
+                tripExpenses={tripExpenses}
                 theme={theme}
                 streamingProvider={streamingProvider}
                 publicProfile={publicProfile}

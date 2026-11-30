@@ -26,6 +26,7 @@ import {
   IconAlertCircle,
   IconEdit,
   IconFilterOff,
+  IconCalendarEvent,
 } from "@tabler/icons-react";
 import {
   type ResolvedArtist,
@@ -33,6 +34,7 @@ import {
   resolveArtistsBatch,
 } from "../lib/artistResolver";
 import { getCityCoords, haversineKm } from "../lib/geo";
+import { downloadUpcomingIcs } from "../lib/icsExport";
 import {
   type ConcertKind,
   getConcertKind,
@@ -1269,9 +1271,7 @@ export const StartView: React.FC<any> = (props) => {
                     />
                   )}
                 </div>
-                <span className="ml-2 shrink-0 rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-semibold">
-                  {u.status_biletu || u.status || "Plan"}
-                </span>
+                <div className="ml-2 flex shrink-0 flex-col items-end gap-1.5"><span className="rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-semibold">{u.status_biletu || u.status || "Plan"}</span><button type="button" onClick={() => downloadUpcomingIcs(u, props.travelMeta?.[String(u.id)])} className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:opacity-85" title="Dodaj do Apple / Google Calendar"><IconCalendarEvent size={11} /> .ics</button></div>
               </div>
             ))}
           </div>

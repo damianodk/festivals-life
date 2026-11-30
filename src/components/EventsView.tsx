@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   IconArrowUpRight,
   IconCalendarEvent,
+  IconCamera,
   IconCheck,
   IconChevronRight,
   IconEdit,
@@ -35,6 +36,7 @@ import {
   nextVisibility,
   normalizeVisibility,
 } from "../lib/socialPhase3";
+import { getSupabase, resolveSignedUrl } from "../lib/supabase";
 import { COUNTRIES_LIST, mergeUniqueOptions } from "../lib/catalogs";
 import { BottomSheet } from "./ui/BottomSheet";
 import { KindToggle } from "./ui/SmoothControls";
@@ -52,12 +54,25 @@ export interface BulkEventUpdatePayload {
   kind: ConcertKind;
 }
 
+interface SharedEventMediaItem {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string;
+  path?: string;
+  url: string;
+  media_type?: "image" | "video";
+  visibility?: VisibilityLevel;
+  added_at?: string;
+}
+
 interface EventsViewProps {
   allConcerts: Concert[];
   filteredConcerts: Concert[];
   eventsMeta: Record<string, EventMeta>;
   tripExpenses: TripExpense[];
   clashSlots?: ClashSlot[];
+  crewCovers?: Record<string, string>;
   settings: UserSettings;
   cityCoords: Record<string, [number, number]>;
   isPublicView: boolean;
@@ -77,6 +92,8 @@ interface EventsViewProps {
   onUploadEventPoster: (eventKey: string, file: File) => Promise<void>;
   onRemovePoster: (eventKey: string) => Promise<void>;
   onRemovePhoto: (eventKey: string, idx: number) => Promise<void>;
+  onUploadCrewCover?: (crewName: string, file: File) => Promise<void>;
+  onRemoveCrewCover?: (crewName: string) => Promise<void>;
   onSaveLineup: (eventKey: string, lineup: string[]) => Promise<void>;
   onOpenSplitwise: (eventKey: string) => void;
   onSaveConcert?: (rec: Omit<Concert, "id">, id?: number) => Promise<void>;
@@ -97,6 +114,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   filteredConcerts,
   eventsMeta,
   tripExpenses,
+  crewCovers = {},
   settings,
   cityCoords,
   isPublicView,
@@ -108,6 +126,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onUploadEventPoster,
   onRemovePoster,
   onRemovePhoto,
+  onUploadCrewCover,
+  onRemoveCrewCover,
   onSaveLineup,
   onOpenSplitwise,
   onSaveConcert,
@@ -119,7 +139,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [subTab, setSubTab] = useState<"cards" | "concerts" | "crew">("cards");
   const friendsOverlap = useFriendsOverlap(!isPublicView);
 
-  // Filtry widoku Eventów i Bazy koncertów
   const [eventKindFilter, setEventKindFilter] = useState<"all" | "festival" | "solo">("all");
   const [selectedEventKey, setSelectedEventKey] = useState<string>("");
   const [concertKindFilter, setConcertKindFilter] = useState<"all" | "festival" | "solo">("all");
@@ -130,10 +149,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [lineupText, setLineupText] = useState("");
   const [uploadVisibility, setUploadVisibility] = useState<VisibilityLevel>("friends");
 
-  // Pełny podgląd i grupowa edycja wybranego eventu
+  // Pełny podgląd i edycja wybranego eventu + Wspólna galeria
   const [openedEventKey, setOpenedEventKey] = useState<string | null>(null);
   const [editingEventMode, setEditingEventMode] = useState<boolean>(false);
   const [savingEventEdit, setSavingEventEdit] = useState<boolean>(false);
+  const [eventMediaTab, setEventMediaTab] = useState<"mine" | "shared">("mine");
+  const [sharedMedia, setSharedMedia] = useState<SharedEventMediaItem[]>([]);
+  const [sharedMediaLoading, setSharedMediaLoading] = useState<boolean>(false);
   const [eventEditDraft, setEventEditDraft] = useState<{
     event: string;
     rok: string;
@@ -143,6 +165,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
     z_kim: string;
     kind: ConcertKind;
   } | null>(null);
+
+  // Pełny podgląd Ekipy (ze zdjęciem w tle jak na FB)
+  const [openedCrewName, setOpenedCrewName] = useState<string | null>(null);
+  const [uploadingCrewCover, setUploadingCrewCover] = useState<boolean>(false);
 
   const [lightbox, setLightbox] = useState<{
     url: string;
@@ -156,6 +182,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const activeUploadKeyRef = useRef<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const posterInputRef = useRef<HTMLInputElement | null>(null);
+  const crewCoverInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!focusedEventKey) return;
@@ -167,6 +194,52 @@ export const EventsView: React.FC<EventsViewProps> = ({
     }, 80);
     return () => window.clearTimeout(timer);
   }, [focusedEventKey]);
+
+  // Ładowanie Wspólnej galerii wydarzenia (znajomi, z którymi potwierdzono "Byliście razem")
+  useEffect(() => {
+    if (!openedEventKey || isPublicView) {
+      setSharedMedia([]);
+      return;
+    }
+    const sb = getSupabase();
+    if (!sb) {
+      setSharedMedia([]);
+      return;
+    }
+
+    let cancelled = false;
+    setSharedMediaLoading(true);
+    setEventMediaTab("mine");
+
+    (async () => {
+      try {
+        const { data, error } = await sb.rpc("get_shared_event_media", {
+          p_event_key: openedEventKey,
+        });
+        if (cancelled || error || !Array.isArray(data)) {
+          if (!cancelled) setSharedMedia([]);
+          return;
+        }
+        const resolved: SharedEventMediaItem[] = [];
+        for (const row of data) {
+          let url = row.url || "";
+          if (!url && row.path) {
+            url = await resolveSignedUrl("event-media", row.path);
+          }
+          if (url) {
+            resolved.push({ ...row, url });
+          }
+        }
+        if (!cancelled) setSharedMedia(resolved);
+      } finally {
+        if (!cancelled) setSharedMediaLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openedEventKey, isPublicView]);
 
   const countryOptions = useMemo(
     () =>
@@ -332,6 +405,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         events: Set<string>;
         genres: Record<string, number>;
         trips: Set<string>;
+        concerts: Concert[];
         km: number;
       }
     > = {};
@@ -339,9 +413,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
       const name = (c.z_kim || "").trim();
       if (!name) return;
       if (!crews[name]) {
-        crews[name] = { name, count: 0, events: new Set(), genres: {}, trips: new Set(), km: 0 };
+        crews[name] = {
+          name,
+          count: 0,
+          events: new Set(),
+          genres: {},
+          trips: new Set(),
+          concerts: [],
+          km: 0,
+        };
       }
       crews[name].count++;
+      crews[name].concerts.push(c);
       crews[name].events.add(`${c.event || "Koncert"}|${c.rok || "?"}`);
       if (c.gatunek) crews[name].genres[c.gatunek] = (crews[name].genres[c.gatunek] || 0) + 1;
       const coords = getCityCoords(c.miasto, cityCoords);
@@ -354,6 +437,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
     });
     return Object.values(crews).sort((a, b) => b.count - a.count);
   }, [allConcerts, settings.hometown_coords, cityCoords]);
+
+  const openedCrew = useMemo(
+    () => (openedCrewName ? crewProfiles.find((cr) => cr.name === openedCrewName) || null : null),
+    [openedCrewName, crewProfiles]
+  );
+
+  const getCoverForCrew = (name: string) =>
+    crewCovers[name] || crewCovers[name.toLowerCase()] || "";
 
   const handleToggleRowKind = async (c: Concert) => {
     if (!onSaveConcert || savingKindId === c.id) return;
@@ -419,8 +510,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
           e.target.value = "";
         }}
       />
+      <input
+        ref={crewCoverInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f || !openedCrewName || !onUploadCrewCover) return;
+          setUploadingCrewCover(true);
+          try {
+            await onUploadCrewCover(openedCrewName, f);
+          } finally {
+            setUploadingCrewCover(false);
+          }
+        }}
+      />
 
-      {/* 1. Przejrzysty, 1-liniowy przełącznik 3 zakładek */}
+      {/* 1. Przełącznik 3 zakładek — zero przycinania tekstu "Koncerty" na telefonie */}
       {!isPublicView && (
         <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
           {(
@@ -436,20 +544,24 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition-all ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-2 transition-all sm:flex-row sm:gap-1.5 sm:px-3 sm:py-2.5 ${
                   active
                     ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-sm"
                     : "text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
                 }`}
               >
-                <span className="shrink-0">{tab.icon}</span>
-                <span className="truncate">{tab.label}</span>
-                <span
-                  className={`tabular-nums rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                    active ? "bg-black/20 text-current" : "bg-[var(--surface-2)] text-[var(--text-muted)]"
-                  }`}
-                >
-                  {tab.count}
+                <div className="flex items-center gap-1 sm:contents">
+                  <span className="shrink-0">{tab.icon}</span>
+                  <span
+                    className={`tabular-nums rounded-full px-1.5 py-0.5 font-mono text-[10px] sm:order-3 ${
+                      active ? "bg-black/20 text-current" : "bg-[var(--surface-2)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </div>
+                <span className="whitespace-nowrap text-[11px] font-bold sm:order-2 sm:text-xs">
+                  {tab.label}
                 </span>
               </button>
             );
@@ -466,11 +578,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* ZAKŁADKA 1: KARTY EVENTÓW (czyste, klikalne karty bez przeładowania) */}
+      {/* ZAKŁADKA 1: KARTY EVENTÓW                                            */}
       {/* =================================================================== */}
       {subTab === "cards" && (
         <div className="space-y-3">
-          {/* Pasek szybkiego filtra rodzaju */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
               {(
@@ -501,7 +612,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               ))}
             </div>
             <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
-              Kliknij kartę, aby otworzyć szczegóły, media i edycję
+              Kliknij kartę, aby otworzyć szczegóły, wspólną galerię i edycję
             </span>
           </div>
 
@@ -534,7 +645,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   }`}
                 >
                   <div className="space-y-3">
-                    {/* Nagłówek karty: Plakat/Ikona + Tytuł + Rok/Rodzaj */}
                     <div className="flex items-start gap-3">
                       {meta.poster ? (
                         <img
@@ -556,7 +666,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="font-display text-base font-extrabold leading-tight group-hover:text-[var(--accent)]">
+                          <h3 className="break-words font-display text-base font-extrabold leading-tight group-hover:text-[var(--accent)]">
                             {g.event}
                           </h3>
                           <span className="shrink-0 rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[var(--accent)]">
@@ -585,15 +695,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       />
                     )}
 
-                    {/* Widziani artyści (kompaktowe pigułki) */}
                     <div>
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                        <span>
+                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span className="shrink-0">
                           Artyści: <strong className="text-[var(--text)]">{g.artists.length}</strong>
                           {fullL.length > 0 ? ` / ${fullL.length}` : ""}
                         </span>
                         {g.crews.size > 0 && !isPublicView && (
-                          <span className="max-w-[55%] truncate">
+                          <span className="truncate text-right">
                             z <strong className="text-[var(--text)]">{[...g.crews].join(", ")}</strong>
                           </span>
                         )}
@@ -612,7 +721,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         {g.artists.slice(0, 5).map((a, i) => (
                           <span
                             key={`${a}-${i}`}
-                            className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] font-semibold"
+                            className="max-w-full truncate rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] font-semibold"
                           >
                             {a}
                           </span>
@@ -625,7 +734,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Miniatury zdjęć/filmów jeśli istnieją */}
                     {mediaList.length > 0 && (
                       <div className="flex items-center gap-1.5">
                         {mediaList.slice(0, 4).map((ph, idx) => {
@@ -674,7 +782,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     )}
                   </div>
 
-                  {/* Czysta, minimalistyczna stopka karty */}
                   <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px]">
                     <div className="flex items-center gap-2.5 text-[var(--text-muted)]">
                       {mediaList.length > 0 && (
@@ -719,11 +826,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* ZAKŁADKA 2: BAZA KONCERTÓW (nowoczesna lista kart — zero scrolla X) */}
+      {/* ZAKŁADKA 2: BAZA KONCERTÓW                                           */}
       {/* =================================================================== */}
       {subTab === "concerts" && !isPublicView && (
         <div className="space-y-3">
-          {/* Intuicyjny pasek filtrów */}
           <div className="fl-surface space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] p-1">
@@ -780,7 +886,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </div>
           </div>
 
-          {/* Karty koncertów */}
           {visibleConcertsList.length === 0 ? (
             <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--text-muted)]">
               Brak koncertów dla wybranych kryteriów.
@@ -853,7 +958,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-                      <div className="flex items-center gap-1.5 truncate">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <VisibilityBadge size="xs" value={vis} />
                         {c.z_kim && (
                           <span className="truncate text-[11px] text-[var(--text-muted)]">
@@ -898,13 +1003,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* ZAKŁADKA 3: EKIPA (wizualne karty towarzyszy wyjazdów)               */}
+      {/* ZAKŁADKA 3: EKIPA (z cover photo w tle i pełnym podglądem po kliku) */}
       {/* =================================================================== */}
       {subTab === "crew" && !isPublicView && (
         <div className="space-y-3">
           {crewProfiles.length === 0 ? (
             <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-xs text-[var(--text-muted)]">
-              Uzupełnij pole „Z kim?” przy swoich koncertach, aby zobaczyć statystyki wspólnych wyjazdów.
+              Uzupełnij pole „Z kim?” przy swoich koncertach, aby zobaczyć profile swoich ekip.
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
@@ -913,6 +1018,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 const expSum = tripExpenses
                   .filter((ex) => cr.events.has(ex.event_key))
                   .reduce((s, x) => s + Number(x.amount_pln || 0), 0);
+                const coverUrl = getCoverForCrew(cr.name);
                 const initials = cr.name
                   .split(/\s+/)
                   .slice(0, 2)
@@ -921,65 +1027,78 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   .toUpperCase();
 
                 return (
-                  <div
+                  <article
                     key={cr.name}
-                    className="fl-surface flex flex-col justify-between gap-3.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+                    onClick={() => setOpenedCrewName(cr.name)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => e.key === "Enter" && setOpenedCrewName(cr.name)}
+                    className="fl-surface group flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] transition-all hover:border-[var(--border-strong)]"
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent)]/12 font-display text-sm font-extrabold text-[var(--accent)]">
-                          {initials || "EK"}
+                    {/* Zdjęcie w tle ekipy (lub delikatny edytorski baner) */}
+                    <div className="relative h-24 w-full overflow-hidden border-b border-[var(--border)] bg-[var(--surface-2)]">
+                      {coverUrl ? (
+                        <img
+                          src={coverUrl}
+                          alt={cr.name}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                      ) : (
+                        <div className="otera-hero flex h-full w-full items-center justify-end px-4 opacity-80">
+                          <span className="font-display text-3xl font-extrabold tracking-tight opacity-15">
+                            {initials || "EK"}
+                          </span>
                         </div>
-                        <div className="min-w-0">
-                          <h4 className="truncate font-display text-base font-extrabold">{cr.name}</h4>
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            {cr.count} {cr.count === 1 ? "wspólny koncert" : "wspólnych koncertów"}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="tabular-nums shrink-0 rounded-full bg-[var(--surface-2)] px-2.5 py-1 font-mono text-xs font-extrabold text-[var(--accent)]">
+                      )}
+                      <span className="tabular-nums absolute right-2.5 top-2.5 rounded-full bg-black/65 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white backdrop-blur-sm">
                         {cr.count}×
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
-                        <div className="tabular-nums font-display text-sm font-extrabold">
-                          {cr.events.size}
+                    <div className="flex flex-1 flex-col justify-between gap-3.5 p-4">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="truncate font-display text-base font-extrabold group-hover:text-[var(--accent)]">
+                            {cr.name}
+                          </h4>
+                          <IconChevronRight size={15} className="shrink-0 text-[var(--text-muted)]" />
                         </div>
-                        <div className="text-[10px] text-[var(--text-muted)]">Eventy</div>
-                      </div>
-                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
-                        <div className="tabular-nums font-display text-sm font-extrabold">
-                          {cr.km.toLocaleString("pl-PL")}
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {cr.count} {cr.count === 1 ? "wspólny koncert" : "wspólnych koncertów"}
                         </div>
-                        <div className="text-[10px] text-[var(--text-muted)]">km razem</div>
                       </div>
-                      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
-                        <div className="truncate font-display text-xs font-extrabold leading-5">
-                          {favGenre}
+
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                          <div className="tabular-nums font-display text-sm font-extrabold">
+                            {cr.events.size}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">Eventy</div>
                         </div>
-                        <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                          <div className="tabular-nums font-display text-sm font-extrabold">
+                            {cr.km.toLocaleString("pl-PL")}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">km razem</div>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
+                          <div className="truncate font-display text-xs font-extrabold leading-5">
+                            {favGenre}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>
+                        </div>
                       </div>
+
+                      {expSum > 0 && (
+                        <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3 py-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                            <IconRoute size={13} /> Wspólne rozliczenia
+                          </span>
+                          <strong className="tabular-nums font-mono">{expSum.toFixed(0)} PLN</strong>
+                        </div>
+                      )}
                     </div>
-
-                    {expSum > 0 && (
-                      <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3 py-1.5 text-[11px]">
-                        <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
-                          <IconRoute size={13} /> Wspólne rozliczenia
-                        </span>
-                        <strong className="tabular-nums font-mono">{expSum.toFixed(0)} PLN</strong>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onFilterByCrew(cr.name)}
-                      className="fl-btn fl-btn-primary w-full justify-center !text-xs"
-                    >
-                      Zobacz wspólne koncerty <IconArrowUpRight size={14} />
-                    </button>
-                  </div>
+                  </article>
                 );
               })}
             </div>
@@ -988,7 +1107,137 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* SZUFLADA VAUL: PEŁNY PODGLĄD I EDYCJA WYBRANEGO EVENTU               */}
+      {/* SZUFLADA VAUL: PROFIL EKIPY ZE ZDJĘCIEM W TLE                        */}
+      {/* =================================================================== */}
+      <BottomSheet
+        open={!!openedCrew}
+        onOpenChange={(o) => !o && setOpenedCrewName(null)}
+        title={openedCrew?.name || "Ekipa"}
+        description={
+          openedCrew
+            ? `${openedCrew.count} wspólnych koncertów • ${openedCrew.events.size} wydarzeń • ${openedCrew.km.toLocaleString("pl-PL")} km`
+            : ""
+        }
+        maxWidthClass="max-w-xl"
+      >
+        {openedCrew && (() => {
+          const coverUrl = getCoverForCrew(openedCrew.name);
+          const favGenre = topEntry(openedCrew.genres)[0] || "—";
+          return (
+            <div className="space-y-4 pb-6">
+              {/* Zdjęcie w tle jak cover photo na FB */}
+              <div className="relative h-40 w-full overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] sm:h-48">
+                {coverUrl ? (
+                  <img
+                    src={coverUrl}
+                    alt={openedCrew.name}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="otera-hero flex h-full w-full flex-col items-center justify-center gap-1.5 text-center">
+                    <IconCamera size={24} className="text-[var(--text-muted)]" />
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      Dodaj wspólne zdjęcie ekipy w tle
+                    </span>
+                  </div>
+                )}
+
+                {onUploadCrewCover && (
+                  <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={uploadingCrewCover}
+                      onClick={() => crewCoverInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-black/90"
+                    >
+                      <IconCamera size={14} />
+                      {uploadingCrewCover
+                        ? "Wysyłanie..."
+                        : coverUrl
+                        ? "Zmień zdjęcie w tle"
+                        : "Dodaj zdjęcie w tle"}
+                    </button>
+                    {coverUrl && onRemoveCrewCover && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveCrewCover(openedCrew.name)}
+                        className="grid h-8 w-8 place-items-center rounded-full border border-white/20 bg-black/75 text-red-400 backdrop-blur-md hover:bg-black/90"
+                        title="Usuń zdjęcie w tle"
+                      >
+                        <IconTrash size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="tabular-nums font-display text-lg font-extrabold">
+                    {openedCrew.events.size}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">Eventy</div>
+                </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="tabular-nums font-display text-lg font-extrabold">
+                    {openedCrew.km.toLocaleString("pl-PL")} km
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">Wspólny dystans</div>
+                </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="truncate font-display text-sm font-extrabold leading-7">
+                    {favGenre}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const n = openedCrew.name;
+                  setOpenedCrewName(null);
+                  onFilterByCrew(n);
+                }}
+                className="fl-btn fl-btn-primary w-full justify-center !text-xs"
+              >
+                Filtruj całą aplikację po ekipie „{openedCrew.name}” <IconArrowUpRight size={14} />
+              </button>
+
+              <div>
+                <div className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
+                  Wspólna historia koncertowa ({openedCrew.concerts.length})
+                </div>
+                <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                  {[...openedCrew.concerts]
+                    .sort((a, b) =>
+                      String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || ""))
+                    )
+                    .map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">{c.artysta}</div>
+                          <div className="truncate text-[11px] text-[var(--text-muted)]">
+                            {c.event || "Koncert"} • {c.miasto}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                          {c.data || c.rok}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </BottomSheet>
+
+      {/* =================================================================== */}
+      {/* SZUFLADA VAUL: PEŁNY PODGLĄD, WSPÓLNA GALERIA I EDYCJA EVENTU        */}
       {/* =================================================================== */}
       <BottomSheet
         open={!!openedGroup}
@@ -1008,7 +1257,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
       >
         {openedGroup && openedMeta && (
           <div className="space-y-4 pb-6">
-            {/* Główne akcje wydarzenia */}
             <div className="flex flex-wrap items-center gap-1.5">
               {!isPublicView && (
                 <>
@@ -1068,7 +1316,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </a>
             </div>
 
-            {/* Formularz grupowej edycji całego eventu */}
             {editingEventMode && eventEditDraft && !isPublicView && (
               <form
                 onSubmit={handleSaveBulkEvent}
@@ -1177,7 +1424,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </form>
             )}
 
-            {/* Widoczność nowo wgrywanych zdjęć i filmów (kompaktowo wewnątrz eventu) */}
             {!isPublicView && (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
                 <VisibilityPicker
@@ -1189,118 +1435,195 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </div>
             )}
 
-            {/* Plakat i galeria mediów */}
-            {(openedMeta.poster || openedMedia.length > 0) && (
-              <div className="space-y-3">
-                {openedMeta.poster && (
-                  <div
-                    onClick={() =>
-                      setLightbox({
-                        url: openedMeta.poster!,
-                        title: `Plakat: ${openedGroup.event}`,
-                        isVideo: false,
-                      })
-                    }
-                    className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5"
+            {/* Plakat */}
+            {openedMeta.poster && (
+              <div
+                onClick={() =>
+                  setLightbox({
+                    url: openedMeta.poster!,
+                    title: `Plakat: ${openedGroup.event}`,
+                    isVideo: false,
+                  })
+                }
+                className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5"
+              >
+                <img
+                  src={openedMeta.poster}
+                  alt={openedGroup.event}
+                  className="h-16 w-12 rounded-lg object-cover"
+                />
+                <div className="flex-1 text-xs">
+                  <div className="font-semibold">Plakat wydarzenia</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Kliknij, aby powiększyć</div>
+                </div>
+                {!isPublicView && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemovePoster(openedGroup.key);
+                    }}
+                    className="fl-btn fl-btn-danger !p-1.5"
+                    title="Usuń plakat"
                   >
-                    <img
-                      src={openedMeta.poster}
-                      alt={openedGroup.event}
-                      className="h-16 w-12 rounded-lg object-cover"
-                    />
-                    <div className="flex-1 text-xs">
-                      <div className="font-semibold">Plakat wydarzenia</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">Kliknij, aby powiększyć</div>
-                    </div>
-                    {!isPublicView && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemovePoster(openedGroup.key);
-                        }}
-                        className="fl-btn fl-btn-danger !p-1.5"
-                        title="Usuń plakat"
-                      >
-                        <IconTrash size={13} />
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {openedMedia.length > 0 && (
-                  <div>
-                    <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                      Zdjęcia i filmy ({openedMedia.length})
-                    </div>
-                    <div className="flex gap-2.5 overflow-x-auto pb-1">
-                      {openedMedia.map((ph, idx) => {
-                        const isVid = isVideoMedia(ph);
-                        const vis = normalizeVisibility(ph.visibility);
-                        return (
-                          <div key={idx} className="flex flex-shrink-0 flex-col items-center gap-1">
-                            <div
-                              onClick={() =>
-                                setLightbox({
-                                  url: ph.url,
-                                  title: `${openedGroup.event} • ${isVid ? "Film" : "Zdjęcie"} ${idx + 1}`,
-                                  isVideo: isVid,
-                                  eventKey: openedGroup.key,
-                                  photoIdx: idx,
-                                  visibility: vis,
-                                })
-                              }
-                              className="relative h-20 w-20 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
-                            >
-                              {isVid ? (
-                                <>
-                                  <video
-                                    src={ph.url}
-                                    muted
-                                    playsInline
-                                    preload="metadata"
-                                    className="h-full w-full object-cover"
-                                  />
-                                  <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
-                                    <IconPlayerPlay size={20} />
-                                  </span>
-                                </>
-                              ) : (
-                                <img src={ph.url} alt="" className="h-full w-full object-cover" />
-                              )}
-
-                              {!isPublicView && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onRemovePhoto(openedGroup.key, idx);
-                                  }}
-                                  className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-red-500 text-[10px] text-white"
-                                  title="Usuń plik"
-                                >
-                                  ×
-                                </button>
-                              )}
-                            </div>
-
-                            {!isPublicView && (
-                              <VisibilityBadge
-                                size="xs"
-                                value={vis}
-                                onClick={(e) => handleCycleMediaVis(openedGroup.key, idx, vis, e)}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                    <IconTrash size={13} />
+                  </button>
                 )}
               </div>
             )}
 
-            {/* Lista wszystkich koncertów widzianych na tym evencie */}
+            {/* Galeria: Moje media vs Wspólna galeria ze znajomymi */}
+            <div className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setEventMediaTab("mine")}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      eventMediaTab === "mine"
+                        ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    <IconPhoto size={12} /> Moje media ({openedMedia.length})
+                  </button>
+                  {!isPublicView && (
+                    <button
+                      type="button"
+                      onClick={() => setEventMediaTab("shared")}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        eventMediaTab === "shared"
+                          ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      <IconUsers size={12} /> Wspólna galeria ({sharedMedia.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {eventMediaTab === "mine" ? (
+                openedMedia.length > 0 ? (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {openedMedia.map((ph, idx) => {
+                      const isVid = isVideoMedia(ph);
+                      const vis = normalizeVisibility(ph.visibility);
+                      return (
+                        <div key={idx} className="flex flex-shrink-0 flex-col items-center gap-1">
+                          <div
+                            onClick={() =>
+                              setLightbox({
+                                url: ph.url,
+                                title: `${openedGroup.event} • ${isVid ? "Film" : "Zdjęcie"} ${idx + 1}`,
+                                isVideo: isVid,
+                                eventKey: openedGroup.key,
+                                photoIdx: idx,
+                                visibility: vis,
+                              })
+                            }
+                            className="relative h-20 w-20 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                          >
+                            {isVid ? (
+                              <>
+                                <video
+                                  src={ph.url}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                                <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                                  <IconPlayerPlay size={20} />
+                                </span>
+                              </>
+                            ) : (
+                              <img src={ph.url} alt="" className="h-full w-full object-cover" />
+                            )}
+
+                            {!isPublicView && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemovePhoto(openedGroup.key, idx);
+                                }}
+                                className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-red-500 text-[10px] text-white"
+                                title="Usuń plik"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+
+                          {!isPublicView && (
+                            <VisibilityBadge
+                              size="xs"
+                              value={vis}
+                              onClick={(e) => handleCycleMediaVis(openedGroup.key, idx, vis, e)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="py-2 text-center text-[11px] text-[var(--text-muted)]">
+                    Brak własnych zdjęć i filmów z tego wydarzenia.
+                  </p>
+                )
+              ) : sharedMediaLoading ? (
+                <p className="py-3 text-center text-[11px] text-[var(--text-muted)]">
+                  Ładowanie wspólnej galerii...
+                </p>
+              ) : sharedMedia.length > 0 ? (
+                <div className="flex gap-2.5 overflow-x-auto pb-1">
+                  {sharedMedia.map((sm, idx) => {
+                    const isVid = isVideoMedia(sm);
+                    return (
+                      <div key={`${sm.user_id}-${idx}`} className="flex flex-shrink-0 flex-col items-center gap-1">
+                        <div
+                          onClick={() =>
+                            setLightbox({
+                              url: sm.url,
+                              title: `${openedGroup.event} • ${sm.display_name}`,
+                              isVideo: isVid,
+                            })
+                          }
+                          className="relative h-20 w-20 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                        >
+                          {isVid ? (
+                            <>
+                              <video
+                                src={sm.url}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                                <IconPlayerPlay size={20} />
+                              </span>
+                            </>
+                          ) : (
+                            <img src={sm.url} alt="" className="h-full w-full object-cover" />
+                          )}
+                        </div>
+                        <span className="max-w-[80px] truncate font-mono text-[10px] text-[var(--text-muted)]">
+                          {sm.username ? `@${sm.username}` : sm.display_name}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="py-2 text-center text-[11px] text-[var(--text-muted)]">
+                  Gdy potwierdzisz ze znajomym wspólny koncert („Byliście razem”), jego udostępnione zdjęcia i filmy z tego wydarzenia pojawią się tutaj automatycznie.
+                </p>
+              )}
+            </div>
+
+            {/* Lista wszystkich koncertów na tym wydarzeniu */}
             <div>
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-display font-bold">
@@ -1387,7 +1710,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </div>
             </div>
 
-            {/* Pozostali artyści z line-upu do szybkiego dopisania */}
             {openedUnseen.length > 0 && !isPublicView && (
               <div>
                 <div className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">

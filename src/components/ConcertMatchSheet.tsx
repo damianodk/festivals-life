@@ -9,6 +9,7 @@ import {
 } from "@tabler/icons-react";
 import type { Concert } from "../types";
 import { BottomSheet } from "./ui/BottomSheet";
+import { downloadCanvasPng } from "../lib/downloadImage";
 
 export interface MatchData {
   nameA: string;
@@ -119,7 +120,7 @@ export const ConcertMatchSheet: React.FC<ConcertMatchSheetProps> = ({ data, onCl
     };
   }, [data]);
 
-  const handleExportStoriesPng = () => {
+  const handleExportStoriesPng = async () => {
     if (!data || !match || exporting) return;
     setExporting(true);
 
@@ -310,11 +311,8 @@ export const ConcertMatchSheet: React.FC<ConcertMatchSheetProps> = ({ data, onCl
 
       const safeA = data.nameA.replace(/[^a-z0-9]/gi, "_").slice(0, 16);
       const safeB = data.nameB.replace(/[^a-z0-9]/gi, "_").slice(0, 16);
-      const link = document.createElement("a");
-      link.download = `Fest_Life_Match_${safeA}_${safeB}.png`;
-      link.href = canvas.toDataURL("image/png", 1.0);
-      link.click();
-      toast.success("Zapisano kartę Concert Match 9:16 na Stories!");
+      const mode = await downloadCanvasPng(canvas, `Fest_Life_Match_${safeA}_${safeB}.png`);
+      toast.success(mode === "shared" ? "Wybierz Zachowaj obrazek na liście!" : "Zapisano kartę Concert Match 9:16 na Stories!");
     } catch {
       toast.error("Nie udało się wygenerować karty Stories.");
     } finally {
