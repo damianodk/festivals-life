@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconPhoto,
   IconListDetails,
   IconReceipt,
   IconExternalLink,
@@ -10,6 +9,8 @@ import {
   IconAlertTriangle,
   IconMusic,
   IconSparkles,
+  IconPlayerPlay,
+  IconVideo,
 } from "@tabler/icons-react";
 import type { ClashSlot, Concert, EventMeta, TripExpense, UserSettings } from "../types";
 import { getCityCoords, haversineKm, setlistSearchUrl, topEntry } from "../lib/geo";
@@ -19,8 +20,16 @@ import {
   kindToLabel,
   saveConcertKindLocal,
 } from "../lib/concertKind";
+import {
+  type ExtendedMediaItem,
+  type VisibilityLevel,
+  isVideoMedia,
+  nextVisibility,
+  normalizeVisibility,
+} from "../lib/socialPhase3";
 import { BottomSheet } from "./ui/BottomSheet";
 import { SegmentedControl } from "./ui/SmoothControls";
+import { VisibilityBadge, VisibilityPicker } from "./ui/VisibilityPicker";
 import { FriendOverlapBadge, matchPastFriends, useFriendsOverlap } from "./ui/FriendOverlapBadge";
 
 interface EventsViewProps {
@@ -35,7 +44,16 @@ interface EventsViewProps {
   focusedEventKey?: string | null;
   onClearFocusedEvent?: () => void;
   onQuickAddFromLineup: (eventKey: string, artist: string) => void;
-  onUploadEventPhotos: (eventKey: string, files: File[]) => Promise<void>;
+  onUploadEventPhotos: (
+    eventKey: string,
+    files: File[],
+    visibility?: VisibilityLevel
+  ) => Promise<void>;
+  onUpdateMediaVisibility?: (
+    eventKey: string,
+    idx: number,
+    visibility: VisibilityLevel
+  ) => Promise<void>;
   onUploadEventPoster: (eventKey: string, file: File) => Promise<void>;
   onRemovePoster: (eventKey: string) => Promise<void>;
   onRemovePhoto: (eventKey: string, idx: number) => Promise<void>;
@@ -67,6 +85,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onClearFocusedEvent,
   onQuickAddFromLineup,
   onUploadEventPhotos,
+  onUpdateMediaVisibility,
   onUploadEventPoster,
   onRemovePoster,
   onRemovePhoto,
@@ -87,7 +106,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [savingKindId, setSavingKindId] = useState<number | null>(null);
   const [lineupEditKey, setLineupEditKey] = useState<string | null>(null);
   const [lineupText, setLineupText] = useState("");
-  const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [uploadVisibility, setUploadVisibility] = useState<VisibilityLevel>("friends");
+  const [lightbox, setLightbox] = useState<{
+    url: string;
+    title: string;
+    isVideo: boolean;
+    eventKey?: string;
+    photoIdx?: number;
+    visibility?: VisibilityLevel;
+  } | null>(null);
 
   const [cfArtist, setCfArtist] = useState("");
   const [cfStage, setCfStage] = useState("");
@@ -95,7 +122,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [cfEnd, setCfEnd] = useState("");
 
   const activeUploadKeyRef = useRef<string | null>(null);
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const posterInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -233,6 +260,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
     }
   };
 
+  const handleCycleMediaVis = async (
+    eventKey: string,
+    idx: number,
+    current: VisibilityLevel,
+    e: React.MouseEvent
+  ) => {
+    e.stopPropagation();
+    if (!onUpdateMediaVisibility) return;
+    const next = nextVisibility(current);
+    await onUpdateMediaVisibility(eventKey, idx, next);
+  };
+
   const tabOptions: { id: "cards" | "concerts" | "crew" | "clash"; label: string }[] = isPublicView
     ? [{ id: "cards", label: `Karty Eventów (${eventGroups.length})` }]
     : [
@@ -245,15 +284,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
   return (
     <div className="space-y-4">
       <input
-        ref={photoInputRef}
+        ref={mediaInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*"
         multiple
         className="hidden"
         onChange={async (e) => {
           const files = Array.from(e.target.files || []);
           if (files.length && activeUploadKeyRef.current) {
-            await onUploadEventPhotos(activeUploadKeyRef.current, files);
+            await onUploadEventPhotos(activeUploadKeyRef.current, files, uploadVisibility);
           }
           e.target.value = "";
         }}
@@ -287,10 +326,28 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )}
       </div>
 
+      {/* Domyślna widoczność dla nowo dodawanych zdjęć i filmów */}
+      {subTab === "cards" && !isPublicView && (
+        <div className="fl-surface flex flex-col gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs">
+            <span className="font-semibold text-[var(--text)]">
+              Domyślna widoczność nowych zdjęć i filmów
+            </span>
+            <span className="ml-1.5 text-[var(--text-muted)]">
+              (możesz ją też zmienić osobno dla każdego pliku)
+            </span>
+          </div>
+          <div className="w-full sm:w-72">
+            <VisibilityPicker compact value={uploadVisibility} onChange={setUploadVisibility} />
+          </div>
+        </div>
+      )}
+
       {subTab === "cards" && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {eventGroups.map((g) => {
             const meta = eventsMeta[g.key] || { poster: "", photos: [], lineup: [] };
+            const mediaList = (meta.photos || []) as ExtendedMediaItem[];
             const seenLower = new Set(g.artists.map((a) => a.toLowerCase()));
             const fullL = meta.lineup || [];
             const unseen = fullL.filter((a) => !seenLower.has(a.toLowerCase()));
@@ -330,10 +387,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       </span>
                     </div>
                   </div>
+
                   <div className="text-xs text-[var(--text-muted)]">
                     {g.miejsce || "—"} • {g.miasto || "—"}, {g.kraj}
                     {!isPublicView && (
-                      <FriendOverlapBadge friends={matchPastFriends(friendsOverlap, g.event, g.rok)} prefix="Byli też" />
+                      <FriendOverlapBadge
+                        friends={matchPastFriends(friendsOverlap, g.event, g.rok)}
+                        prefix="Byli też"
+                      />
                     )}
                     {g.crews.size > 0 && !isPublicView && (
                       <div className="mt-1">
@@ -344,7 +405,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
                   {meta.poster && (
                     <div
-                      onClick={() => setLightbox({ url: meta.poster!, title: `Plakat: ${g.event}` })}
+                      onClick={() =>
+                        setLightbox({
+                          url: meta.poster!,
+                          title: `Plakat: ${g.event}`,
+                          isVideo: false,
+                        })
+                      }
                       className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2"
                     >
                       <img src={meta.poster} alt={g.event} className="h-14 w-10 rounded-lg object-cover" />
@@ -367,27 +434,70 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     </div>
                   )}
 
-                  {meta.photos && meta.photos.length > 0 && (
-                    <div className="flex gap-2 overflow-x-auto pb-1">
-                      {meta.photos.map((ph, idx) => (
-                        <div key={idx} className="relative flex-shrink-0">
-                          <img
-                            src={ph.url}
-                            alt=""
-                            onClick={() => setLightbox({ url: ph.url, title: `${g.event} • Zdjęcie ${idx + 1}` })}
-                            className="h-16 w-16 cursor-pointer rounded-xl border border-[var(--border)] object-cover"
-                          />
-                          {!isPublicView && (
-                            <button
-                              type="button"
-                              onClick={() => onRemovePhoto(g.key, idx)}
-                              className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-red-500 text-[10px] text-white"
+                  {/* Galeria zdjęć i filmów z indywidualną widocznością */}
+                  {mediaList.length > 0 && (
+                    <div className="flex gap-2.5 overflow-x-auto pb-1">
+                      {mediaList.map((ph, idx) => {
+                        const isVid = isVideoMedia(ph);
+                        const vis = normalizeVisibility(ph.visibility);
+                        return (
+                          <div key={idx} className="flex flex-shrink-0 flex-col items-center gap-1">
+                            <div
+                              onClick={() =>
+                                setLightbox({
+                                  url: ph.url,
+                                  title: `${g.event} • ${isVid ? "Film" : "Zdjęcie"} ${idx + 1}`,
+                                  isVideo: isVid,
+                                  eventKey: g.key,
+                                  photoIdx: idx,
+                                  visibility: vis,
+                                })
+                              }
+                              className="relative h-16 w-16 cursor-pointer overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
                             >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                              {isVid ? (
+                                <>
+                                  <video
+                                    src={ph.url}
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                    className="h-full w-full object-cover"
+                                  />
+                                  <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                                    <IconPlayerPlay size={18} />
+                                  </span>
+                                </>
+                              ) : (
+                                <img src={ph.url} alt="" className="h-full w-full object-cover" />
+                              )}
+
+                              {!isPublicView && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRemovePhoto(g.key, idx);
+                                  }}
+                                  className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-red-500 text-[10px] text-white"
+                                  title="Usuń plik"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+
+                            {!isPublicView && (
+                              <VisibilityBadge
+                                size="xs"
+                                value={vis}
+                                title="Kliknij, aby zmienić widoczność tego pliku"
+                                onClick={(e) => handleCycleMediaVis(g.key, idx, vis, e)}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -457,11 +567,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         type="button"
                         onClick={() => {
                           activeUploadKeyRef.current = g.key;
-                          photoInputRef.current?.click();
+                          mediaInputRef.current?.click();
                         }}
                         className="fl-btn !px-2.5 !py-1 !text-[11px]"
                       >
-                        <IconPhoto size={12} stroke={1.75} /> Zdjęcia
+                        <IconVideo size={12} stroke={1.75} /> Zdjęcia / Filmy
                       </button>
                       <button
                         type="button"
@@ -750,6 +860,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         </div>
       )}
 
+      {/* Edytor Line-upu */}
       <BottomSheet
         open={!!lineupEditKey}
         onOpenChange={(o) => !o && setLineupEditKey(null)}
@@ -792,6 +903,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         </div>
       </BottomSheet>
 
+      {/* Lightbox dla zdjęć i filmów + zmiana widoczności wybranego pliku */}
       <BottomSheet
         open={!!lightbox}
         onOpenChange={(o) => !o && setLightbox(null)}
@@ -799,11 +911,40 @@ export const EventsView: React.FC<EventsViewProps> = ({
         maxWidthClass="max-w-3xl"
       >
         {lightbox && (
-          <img
-            src={lightbox.url}
-            alt={lightbox.title}
-            className="mx-auto max-h-[70vh] w-auto rounded-2xl object-contain"
-          />
+          <div className="space-y-3">
+            {lightbox.isVideo ? (
+              <video
+                src={lightbox.url}
+                controls
+                autoPlay
+                playsInline
+                className="mx-auto max-h-[65vh] w-full rounded-2xl bg-black object-contain"
+              />
+            ) : (
+              <img
+                src={lightbox.url}
+                alt={lightbox.title}
+                className="mx-auto max-h-[65vh] w-auto rounded-2xl object-contain"
+              />
+            )}
+
+            {!isPublicView &&
+              lightbox.eventKey &&
+              lightbox.photoIdx !== undefined &&
+              onUpdateMediaVisibility && (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
+                  <VisibilityPicker
+                    compact
+                    label="Kto może oglądać ten plik?"
+                    value={lightbox.visibility || "public"}
+                    onChange={async (nextVis) => {
+                      await onUpdateMediaVisibility(lightbox.eventKey!, lightbox.photoIdx!, nextVis);
+                      setLightbox((prev) => (prev ? { ...prev, visibility: nextVis } : null));
+                    }}
+                  />
+                </div>
+              )}
+          </div>
         )}
       </BottomSheet>
     </div>

@@ -3,12 +3,15 @@ import { toast } from "sonner";
 import {
   IconArrowUpRight,
   IconCalendarEvent,
+  IconCheck,
+  IconClock,
   IconCrown,
   IconFlame,
   IconHeart,
   IconMapPin,
   IconMessageCircle,
   IconMusic,
+  IconPlayerPlay,
   IconRefresh,
   IconSearch,
   IconSend,
@@ -22,9 +25,17 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 import type { Concert, PublicProfileSummary } from "../types";
-import { getSupabase } from "../lib/supabase";
+import { getSupabase, resolveSignedUrl } from "../lib/supabase";
+import {
+  type ExtendedMediaItem,
+  type VisibilityLevel,
+  isVideoMedia,
+  normalizeVisibility,
+  requestConcertJoin,
+} from "../lib/socialPhase3";
 import { BottomSheet } from "./ui/BottomSheet";
 import { SegmentedControl } from "./ui/SmoothControls";
+import { VisibilityBadge, VisibilityPicker } from "./ui/VisibilityPicker";
 
 interface FriendsViewProps {
   isCloud: boolean;
@@ -41,6 +52,7 @@ interface FriendsViewProps {
 }
 
 type ReactionKey = "fire" | "heart" | "music";
+type JoinStatus = "none" | "pending" | "accepted" | "declined";
 
 interface ReactionSummary {
   reaction: ReactionKey;
@@ -73,6 +85,9 @@ interface FeedItem {
   kraj: string;
   gatunek: string;
   ocena: number;
+  visibility?: VisibilityLevel;
+  my_join_status?: JoinStatus;
+  companions?: string[];
   reactions?: ReactionSummary[];
   comments?: CommentItem[];
 }
@@ -90,6 +105,15 @@ interface LeaderboardRow {
   events_count: number;
 }
 
+interface FriendConcertItem extends Concert {
+  visibility?: VisibilityLevel;
+  my_join_status?: JoinStatus;
+}
+
+interface FriendSharedMedia extends ExtendedMediaItem {
+  event_key: string;
+}
+
 interface LoadedFriendProfile {
   profile: {
     id: string;
@@ -98,7 +122,15 @@ interface LoadedFriendProfile {
     bio: string;
     hometown: string;
   };
-  concerts: Concert[];
+  concerts: FriendConcertItem[];
+  sharedMedia: FriendSharedMedia[];
+}
+
+interface JoinDialogTarget {
+  concertId: number;
+  artysta: string;
+  event: string;
+  ownerLabel: string;
 }
 
 const REACTION_DEFS: { key: ReactionKey; label: string; icon: React.ReactNode }[] = [
@@ -138,6 +170,17 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
 
   const [previewProfile, setPreviewProfile] = useState<LoadedFriendProfile | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [mediaLightbox, setMediaLightbox] = useState<{
+    url: string;
+    title: string;
+    isVideo: boolean;
+  } | null>(null);
+
+  // Okno wysyłania prośby "Też byłem na tym koncercie"
+  const [joinTarget, setJoinTarget] = useState<JoinDialogTarget | null>(null);
+  const [joinWithOwner, setJoinWithOwner] = useState(true);
+  const [joinVisibility, setJoinVisibility] = useState<VisibilityLevel>("public");
+  const [sendingJoin, setSendingJoin] = useState(false);
 
   const followingIds = useMemo(() => new Set(followingList.map((f) => f.id)), [followingList]);
 
@@ -187,6 +230,38 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     window.dispatchEvent(new Event("festlife:follows-updated"));
   };
 
+  const handleSubmitJoinRequest = async () => {
+    if (!joinTarget) return;
+    setSendingJoin(true);
+    try {
+      await requestConcertJoin(joinTarget.concertId, joinWithOwner, joinVisibility);
+      toast.success("Wysłano prośbę o dodanie koncertu do Twojego profilu!");
+
+      setFeed((prev) =>
+        prev.map((row) =>
+          row.entry_type === "concert" && row.item_id === joinTarget.concertId
+            ? { ...row, my_join_status: "pending" }
+            : row
+        )
+      );
+      setPreviewProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              concerts: prev.concerts.map((c) =>
+                c.id === joinTarget.concertId ? { ...c, my_join_status: "pending" } : c
+              ),
+            }
+          : null
+      );
+      setJoinTarget(null);
+    } catch (err: any) {
+      toast.error(err?.message || "Nie udało się wysłać prośby.");
+    } finally {
+      setSendingJoin(false);
+    }
+  };
+
   const handleToggleReaction = async (item: FeedItem, reaction: ReactionKey) => {
     const sb = getSupabase();
     if (!sb || !currentUserId) return;
@@ -194,7 +269,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     const existing = (item.reactions || []).find((r) => r.reaction === reaction);
     const alreadyReacted = !!existing?.reacted_by_me;
 
-    // Optymistyczna aktualizacja UI
     setFeed((prev) =>
       prev.map((row) => {
         if (row.entry_type !== item.entry_type || row.item_id !== item.item_id) return row;
@@ -325,9 +399,32 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         toast.error(`Nie udało się załadować profilu @${username}`);
         return;
       }
+
+      const sharedMedia: FriendSharedMedia[] = [];
+      const rawMediaList = Array.isArray(data.events_media) ? data.events_media : [];
+      for (const em of rawMediaList) {
+        const photos = Array.isArray(em.photos) ? em.photos : [];
+        for (const ph of photos) {
+          let resolvedUrl = ph.url || "";
+          if (!resolvedUrl && ph.path) {
+            resolvedUrl = await resolveSignedUrl("event-media", ph.path);
+          }
+          if (resolvedUrl) {
+            sharedMedia.push({
+              ...ph,
+              url: resolvedUrl,
+              event_key: em.event_key || "Wydarzenie",
+            });
+          }
+          if (sharedMedia.length >= 24) break;
+        }
+        if (sharedMedia.length >= 24) break;
+      }
+
       setPreviewProfile({
         profile: data.profile,
-        concerts: (data.concerts || []) as Concert[],
+        concerts: (data.concerts || []) as FriendConcertItem[],
+        sharedMedia,
       });
     } finally {
       setPreviewLoading(false);
@@ -350,7 +447,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       .slice(0, 5);
     const recent = [...list]
       .sort((a, b) => String(b.data || b.rok || "").localeCompare(String(a.data || a.rok || "")))
-      .slice(0, 10);
+      .slice(0, 14);
     return {
       total: list.length,
       uniqueArtists: artists.size,
@@ -361,13 +458,50 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     };
   }, [previewProfile]);
 
+  const renderJoinButton = (
+    concertId: number,
+    artysta: string,
+    event: string,
+    ownerLabel: string,
+    status: JoinStatus | undefined
+  ) => {
+    if (status === "accepted") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-500">
+          <IconCheck size={12} /> Byliście razem
+        </span>
+      );
+    }
+    if (status === "pending") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
+          <IconClock size={12} /> Prośba wysłana
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setJoinWithOwner(true);
+          setJoinVisibility("public");
+          setJoinTarget({ concertId, artysta, event, ownerLabel });
+        }}
+        className="fl-btn !px-2.5 !py-1 !text-[11px]"
+        title="Poproś o dodanie tego koncertu do swojego profilu"
+      >
+        <IconUserPlus size={12} /> Też byłem
+      </button>
+    );
+  };
+
   if (!isCloud) {
     return (
       <div className="fl-surface rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center">
         <IconUsers size={34} className="mx-auto text-[var(--accent)]" />
         <h2 className="mt-3 font-display text-lg font-bold">Społeczność wymaga konta w chmurze</h2>
         <p className="mx-auto mt-1 max-w-md text-xs text-[var(--text-muted)]">
-          Zaloguj się przez Supabase, aby obserwować znajomych, reagować na ich koncerty i porównywać statystyki w rankingu.
+          Zaloguj się przez Supabase, aby obserwować znajomych, reagować na ich koncerty i łączyć wspólne wyjazdy.
         </p>
       </div>
     );
@@ -420,13 +554,13 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         )}
       </div>
 
-      {/* 1. FEED AKTYWNOŚCI + REAKCJE + KOMENTARZE */}
+      {/* 1. FEED AKTYWNOŚCI */}
       {subTab === "feed" && (
         <div className="space-y-3">
           {followingList.length === 0 && (
             <div className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-3 text-xs">
               <span className="text-[var(--text-muted)]">
-                Widzisz na razie własne ostatnie koncerty — zaobserwuj znajomych, aby śledzić ich aktywność i reagować na wyjazdy.
+                Widzisz na razie własne ostatnie koncerty — zaobserwuj znajomych, aby śledzić ich aktywność i dołączać do wspólnych koncertów.
               </span>
               <button
                 type="button"
@@ -455,7 +589,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               const cardKey = `${item.entry_type}-${item.user_id}-${item.item_id}`;
               const isUpcoming = item.entry_type === "upcoming";
               const comments = item.comments || [];
+              const companions = item.companions || [];
               const commentsExpanded = !!openComments[cardKey];
+              const vis = normalizeVisibility(item.visibility);
 
               return (
                 <article
@@ -490,15 +626,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       </div>
                     </button>
 
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        isUpcoming
-                          ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                          : "bg-[var(--surface-2)] text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {isUpcoming ? "W planach" : "Na żywo"}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {(item.is_me || vis === "friends") && <VisibilityBadge size="xs" value={vis} />}
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          isUpcoming
+                            ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                            : "bg-[var(--surface-2)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {isUpcoming ? "W planach" : "Na żywo"}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
@@ -532,9 +671,24 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         </span>
                       )}
                     </div>
+
+                    {companions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <IconUsers size={12} className="text-[var(--accent)]" />
+                        <span>Razem z:</span>
+                        {companions.map((nick) => (
+                          <span
+                            key={nick}
+                            className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text)]"
+                          >
+                            {nick}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Pasek reakcji (Kudosy) + Komentarze + Concert Match */}
+                  {/* Pasek reakcji + Komentarze + Też byłem + Profil/Match */}
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {REACTION_DEFS.map((rd) => {
@@ -576,7 +730,15 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     </div>
 
                     {!item.is_me && item.username && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!isUpcoming &&
+                          renderJoinButton(
+                            item.item_id,
+                            item.artysta,
+                            item.event,
+                            item.display_name || `@${item.username}`,
+                            item.my_join_status
+                          )}
                         <button
                           type="button"
                           disabled={previewLoading}
@@ -596,7 +758,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     )}
                   </div>
 
-                  {/* Rozwijana sekcja komentarzy */}
                   {commentsExpanded && (
                     <div className="mt-3 space-y-2.5 border-t border-[var(--border)] pt-3">
                       {comments.length > 0 ? (
@@ -914,7 +1075,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         </div>
       )}
 
-      {/* Szuflada Vaul: Podgląd profilu znajomego */}
+      {/* Szuflada Vaul: Podgląd profilu znajomego (ze zdjęciami/filmami i przyciskiem "Też byłem") */}
       <BottomSheet
         open={!!previewProfile}
         onOpenChange={(o) => !o && setPreviewProfile(null)}
@@ -973,6 +1134,51 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               </a>
             </div>
 
+            {/* Udostępnione zdjęcia i filmy znajomego */}
+            {previewProfile.sharedMedia.length > 0 && (
+              <div>
+                <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
+                  Udostępnione zdjęcia i filmy ({previewProfile.sharedMedia.length})
+                </h4>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {previewProfile.sharedMedia.map((m, idx) => {
+                    const isVid = isVideoMedia(m);
+                    return (
+                      <button
+                        key={`${m.url.slice(0, 24)}_${idx}`}
+                        type="button"
+                        onClick={() =>
+                          setMediaLightbox({
+                            url: m.url,
+                            title: m.event_key.replace("|", " • "),
+                            isVideo: isVid,
+                          })
+                        }
+                        className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                      >
+                        {isVid ? (
+                          <>
+                            <video
+                              src={m.url}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                              <IconPlayerPlay size={18} />
+                            </span>
+                          </>
+                        ) : (
+                          <img src={m.url} alt="" className="h-full w-full object-cover" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {previewStats.topArtists.length > 0 && (
               <div>
                 <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
@@ -997,29 +1203,117 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
 
             <div>
               <h4 className="mb-2 font-display text-xs font-bold text-[var(--text-muted)]">
-                Ostatnie koncerty
+                Ostatnie koncerty (możesz poprosić o dodanie do siebie)
               </h4>
-              <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
                 {previewStats.recent.map((c, idx) => (
                   <div
                     key={c.id ?? idx}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="truncate font-semibold">{c.artysta}</div>
                       <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {c.event || "Koncert"} • {c.miasto}
+                        {c.event || "Koncert"} • {c.miasto} • {c.data || c.rok}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                      {c.data || c.rok}
-                    </span>
+                    {previewProfile.profile.id !== currentUserId &&
+                      renderJoinButton(
+                        c.id,
+                        c.artysta,
+                        c.event || "",
+                        previewProfile.profile.display_name || `@${previewProfile.profile.username}`,
+                        c.my_join_status
+                      )}
                   </div>
                 ))}
               </div>
             </div>
           </div>
         )}
+      </BottomSheet>
+
+      {/* Szuflada Vaul: Prośba o dodanie koncertu znajomego ("Też byłem") */}
+      <BottomSheet
+        open={!!joinTarget}
+        onOpenChange={(o) => !o && setJoinTarget(null)}
+        title="Też byłeś na tym koncercie?"
+        description={
+          joinTarget
+            ? `${joinTarget.artysta}${joinTarget.event ? ` • ${joinTarget.event}` : ""}`
+            : ""
+        }
+        maxWidthClass="max-w-md"
+      >
+        {joinTarget && (
+          <div className="space-y-4 text-xs">
+            <p className="text-[var(--text-muted)]">
+              Wyślemy prośbę do <strong className="text-[var(--text)]">{joinTarget.ownerLabel}</strong>. Po zatwierdzeniu koncert ze wszystkimi szczegółami automatycznie dopisze się do Twojego profilu.
+            </p>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
+              <input
+                type="checkbox"
+                checked={joinWithOwner}
+                onChange={(e) => setJoinWithOwner(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+              />
+              <div>
+                <div className="font-semibold text-[var(--text)]">
+                  Zaznacz, że byliśmy na tym koncercie razem
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  Po akceptacji na obu profilach pojawi się informacja o wspólnym wyjściu.
+                </div>
+              </div>
+            </label>
+
+            <VisibilityPicker
+              label="Widoczność tego koncertu na Twoim profilu:"
+              value={joinVisibility}
+              onChange={setJoinVisibility}
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setJoinTarget(null)} className="fl-btn">
+                Anuluj
+              </button>
+              <button
+                type="button"
+                disabled={sendingJoin}
+                onClick={handleSubmitJoinRequest}
+                className="fl-btn fl-btn-primary"
+              >
+                {sendingJoin ? "Wysyłanie..." : "Wyślij prośbę"}
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Lightbox dla zdjęć i filmów znajomego */}
+      <BottomSheet
+        open={!!mediaLightbox}
+        onOpenChange={(o) => !o && setMediaLightbox(null)}
+        title={mediaLightbox?.title || "Podgląd"}
+        maxWidthClass="max-w-3xl"
+      >
+        {mediaLightbox &&
+          (mediaLightbox.isVideo ? (
+            <video
+              src={mediaLightbox.url}
+              controls
+              autoPlay
+              playsInline
+              className="mx-auto max-h-[70vh] w-full rounded-2xl bg-black object-contain"
+            />
+          ) : (
+            <img
+              src={mediaLightbox.url}
+              alt={mediaLightbox.title}
+              className="mx-auto max-h-[70vh] w-auto rounded-2xl object-contain"
+            />
+          ))}
       </BottomSheet>
     </div>
   );

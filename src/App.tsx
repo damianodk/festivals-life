@@ -5,6 +5,7 @@ import { Toaster, toast } from "sonner";
 import * as XLSX from "xlsx";
 import {
   IconAdjustmentsHorizontal,
+  IconBell,
   IconCommand,
   IconDownload,
   IconHome,
@@ -49,6 +50,17 @@ import { getSupabase, isSupabaseConfigured, resolveSignedUrl } from "./lib/supab
 import { THEME_PROFILES } from "./lib/themes";
 import { geocodeCityOnline, getCityCoords, sanitizeSlug } from "./lib/geo";
 import { hapticTap } from "./lib/haptics";
+import {
+  type ExtendedMediaItem,
+  type NotificationItem,
+  type VisibilityLevel,
+  fetchMyNotifications,
+  isVideoFile,
+  markAllNotificationsRead,
+  normalizeVisibility,
+  tagFriendsOnConcert,
+  visibilityLabel,
+} from "./lib/socialPhase3";
 
 import { AuthScreen } from "./components/AuthScreen";
 import { StartView } from "./components/StartView";
@@ -62,6 +74,7 @@ import { WrappedStudioSheet } from "./components/WrappedStudioSheet";
 import { SplitwiseSheet } from "./components/SplitwiseSheet";
 import { ConcertMatchSheet, type MatchData } from "./components/ConcertMatchSheet";
 import { OnboardingSheet } from "./components/OnboardingSheet";
+import { NotificationsSheet } from "./components/NotificationsSheet";
 import { BottomSheet } from "./components/ui/BottomSheet";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
@@ -128,6 +141,11 @@ export default function App() {
   });
   const [followingList, setFollowingList] = useState<PublicProfileSummary[]>([]);
 
+  // Powiadomienia (Faza 3)
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifLoading, setNotifLoading] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+
   const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
@@ -147,6 +165,11 @@ export default function App() {
   artistsMetaCacheRef.current = artistsMetaCache;
 
   const isPublicView = storageMode === "public";
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.is_read || n.action_status === "pending").length,
+    [notifications]
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -183,6 +206,47 @@ export default function App() {
     const { data } = await sb.rpc("list_public_profiles", { p_ids: ids });
     setFollowingList((data || []) as PublicProfileSummary[]);
   }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    if (storageMode !== "supabase") return;
+    setNotifLoading(true);
+    try {
+      const list = await fetchMyNotifications(40);
+      setNotifications(list);
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [storageMode]);
+
+  // Subskrypcja powiadomień na żywo (Supabase Realtime)
+  useEffect(() => {
+    if (storageMode !== "supabase" || !currentUser?.id) return;
+    const sb = getSupabase();
+    if (!sb) return;
+
+    refreshNotifications();
+
+    const channel = sb
+      .channel(`notif-${currentUser.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${currentUser.id}`,
+        },
+        () => {
+          refreshNotifications();
+          toast.info("Masz nowe powiadomienie w FEST LIFE!");
+        }
+      )
+      .subscribe();
+
+    return () => {
+      sb.removeChannel(channel);
+    };
+  }, [storageMode, currentUser?.id, refreshNotifications]);
 
   const syncArtistsFromEdge = useCallback(
     async (concertsSource: Concert[], manual = false) => {
@@ -367,6 +431,24 @@ export default function App() {
         });
         setArtistsMetaCache(next);
       }
+
+      // Załaduj wyłącznie udostępnione media (RPC odfiltrowuje prywatne!)
+      const nextPublicMeta: Record<string, EventMeta> = { ...INITIAL_EVENTS_META };
+      for (const row of data.events_media || []) {
+        const poster = row.poster_path ? await resolveSignedUrl("event-media", row.poster_path) : "";
+        const photos = Array.isArray(row.photos) ? [...row.photos] : [];
+        for (const ph of photos) {
+          if (ph.path && !ph.url) ph.url = await resolveSignedUrl("event-media", ph.path);
+        }
+        nextPublicMeta[row.event_key] = {
+          poster_path: row.poster_path || "",
+          poster,
+          photos,
+          lineup: Array.isArray(row.lineup) ? row.lineup : [],
+        };
+      }
+      setEventsMeta(nextPublicMeta);
+
       setAllConcerts(data.concerts || []);
       setUpcomingConcerts([]);
       setBucketList([]);
@@ -490,30 +572,52 @@ export default function App() {
     return coords;
   };
 
-  const saveConcert = async (rec: Omit<Concert, "id">, id?: number) => {
+  const saveConcert = async (
+    rec: Omit<Concert, "id"> & { visibility?: VisibilityLevel },
+    id?: number,
+    taggedFriendIds?: string[]
+  ) => {
     if (rec.miasto) await ensureCityCoords(rec.miasto, rec.kraj);
     const sb = getSupabase();
+    let savedId = id;
+
     if (id) {
       if (storageMode === "supabase" && sb) {
-        const { error } = await sb.from("concerts").update(rec).eq("id", id);
+        const { error } = await sb.from("concerts").update(rec as any).eq("id", id);
         if (error) { toast.error(error.message); return; }
       }
-      const next = allConcerts.map((c) => (c.id === id ? { ...rec, id } : c));
+      const next = allConcerts.map((c) => (c.id === id ? ({ ...rec, id } as Concert) : c));
       setAllConcerts(next);
       if (storageMode === "offline") localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       toast.success("Zaktualizowano koncert!");
     } else {
       let newId = Math.max(0, ...allConcerts.map((c) => c.id || 0)) + 1;
       if (storageMode === "supabase" && sb && currentUser) {
-        const { data, error } = await sb.from("concerts").insert({ ...rec, user_id: currentUser.id }).select().single();
+        const { data, error } = await sb
+          .from("concerts")
+          .insert({ ...rec, user_id: currentUser.id } as any)
+          .select()
+          .single();
         if (error) { toast.error(error.message); return; }
         newId = data.id;
       }
-      const next = [...allConcerts, { ...rec, id: newId }];
+      savedId = newId;
+      const next = [...allConcerts, { ...rec, id: newId } as Concert];
       setAllConcerts(next);
       if (storageMode === "offline") localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       toast.success("Dodano koncert do historii!");
       syncArtistsFromEdge(next, false);
+    }
+
+    if (storageMode === "supabase" && savedId && taggedFriendIds?.length) {
+      try {
+        const count = await tagFriendsOnConcert(savedId, taggedFriendIds);
+        if (count > 0) {
+          toast.success(`Wysłano powiadomienie do oznaczonych znajomych (${count})!`);
+        }
+      } catch (err: any) {
+        toast.error("Nie udało się oznaczyć znajomych: " + (err?.message || ""));
+      }
     }
   };
 
@@ -528,7 +632,7 @@ export default function App() {
   };
 
   const saveUpcoming = async (
-    item: Omit<UpcomingConcert, "id">,
+    item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel },
     ticketFile: File | null,
     hotel: string,
     transport: string
@@ -545,11 +649,15 @@ export default function App() {
     const payload = { ...item, ticket_file_path: ticketPath };
     let newId = Math.max(0, ...upcomingConcerts.map((x) => x.id || 0)) + 1;
     if (storageMode === "supabase" && sb && currentUser) {
-      const { data, error } = await sb.from("upcoming_concerts").insert({ ...payload, user_id: currentUser.id }).select().single();
+      const { data, error } = await sb
+        .from("upcoming_concerts")
+        .insert({ ...payload, user_id: currentUser.id } as any)
+        .select()
+        .single();
       if (error) { toast.error(error.message); return; }
       newId = data.id;
     }
-    const next = [...upcomingConcerts, { ...payload, id: newId }];
+    const next = [...upcomingConcerts, { ...payload, id: newId } as UpcomingConcert];
     setUpcomingConcerts(next);
     if (storageMode === "offline") localStorage.setItem(UPCOMING_KEY, JSON.stringify(next));
     if (hotel || transport) {
@@ -569,6 +677,7 @@ export default function App() {
       godzina: u.godzina, scena: "", miejsce: u.miejsce, miasto: u.miasto, district: "",
       kraj: u.kraj, gatunek: u.gatunek, podgatunek: "", kto: "Razem", z_kim: u.z_kim,
       ocena: 0, cena: u.cena !== "" && u.cena != null ? Number(u.cena) : null, uwagi: u.uwagi,
+      visibility: normalizeVisibility((u as any).visibility),
     });
     const sb = getSupabase();
     if (storageMode === "supabase" && sb) await sb.from("upcoming_concerts").delete().eq("id", id);
@@ -597,10 +706,12 @@ export default function App() {
           user_id: currentUser.id,
           event_key: key,
           poster_path: meta.poster_path || "",
-          photos: (meta.photos || []).map((p) => ({
+          photos: ((meta.photos || []) as ExtendedMediaItem[]).map((p) => ({
             path: p.path || "",
             url: p.path ? "" : p.url,
             added_at: p.added_at,
+            media_type: p.media_type || "image",
+            visibility: normalizeVisibility(p.visibility),
           })),
           lineup: meta.lineup || [],
           updated_at: new Date().toISOString(),
@@ -612,33 +723,76 @@ export default function App() {
     }
   };
 
-  const uploadImage = async (file: File, prefix: string): Promise<{ path: string; url: string }> => {
+  const uploadMediaFile = async (
+    file: File,
+    prefix: string
+  ): Promise<{ path: string; url: string; media_type: "image" | "video" }> => {
+    const isVid = isVideoFile(file);
+    if (file.size > 48 * 1024 * 1024) {
+      throw new Error(`Plik „${file.name}” jest większy niż 48 MB.`);
+    }
     const sb = getSupabase();
     if (storageMode === "supabase" && sb && currentUser) {
-      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+      const fallbackExt = isVid ? "mp4" : "jpg";
+      const ext = (file.name.split(".").pop() || fallbackExt).toLowerCase();
       const path = `${currentUser.id}/${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
-      const { error } = await sb.storage.from("event-media").upload(path, file);
+      const { error } = await sb.storage.from("event-media").upload(path, file, {
+        contentType: file.type || undefined,
+      });
       if (error) throw error;
-      return { path, url: await resolveSignedUrl("event-media", path) };
+      return {
+        path,
+        url: await resolveSignedUrl("event-media", path),
+        media_type: isVid ? "video" : "image",
+      };
     }
     return new Promise((res, rej) => {
       const r = new FileReader();
-      r.onload = () => res({ path: "", url: String(r.result || "") });
+      r.onload = () =>
+        res({ path: "", url: String(r.result || ""), media_type: isVid ? "video" : "image" });
       r.onerror = rej;
       r.readAsDataURL(file);
     });
   };
 
-  const handleUploadEventPhotos = async (ek: string, files: File[]) => {
-    toast.info(`Zapisuję ${files.length} zdjęć...`);
+  const handleUploadEventPhotos = async (
+    ek: string,
+    files: File[],
+    visibility: VisibilityLevel = "friends"
+  ) => {
+    toast.info(`Zapisuję pliki (${files.length})...`);
     const cur = eventsMeta[ek] || { poster: "", poster_path: "", photos: [], lineup: [] };
-    const photos = [...(cur.photos || [])];
-    for (const f of files) {
-      const u = await uploadImage(f, "photo");
-      photos.push({ path: u.path, url: u.url, added_at: new Date().toISOString() });
+    const photos = [...((cur.photos || []) as ExtendedMediaItem[])];
+    try {
+      for (const f of files) {
+        const u = await uploadMediaFile(f, isVideoFile(f) ? "video" : "photo");
+        photos.push({
+          path: u.path,
+          url: u.url,
+          added_at: new Date().toISOString(),
+          media_type: u.media_type,
+          visibility,
+        });
+      }
+      await persistEventMeta(ek, { ...cur, photos: photos as any });
+      toast.success(`Zapisano pliki (${visibilityLabel(visibility)})!`);
+    } catch (err: any) {
+      toast.error(err?.message || "Nie udało się zapisać pliku.");
     }
-    await persistEventMeta(ek, { ...cur, photos });
-    toast.success("Zapisano zdjęcia!");
+  };
+
+  const handleUpdateMediaVisibility = async (
+    ek: string,
+    idx: number,
+    visibility: VisibilityLevel
+  ) => {
+    const cur = eventsMeta[ek];
+    if (!cur?.photos) return;
+    const nextPhotos = (cur.photos as ExtendedMediaItem[]).map((p, i) =>
+      i === idx ? { ...p, visibility } : p
+    );
+    await persistEventMeta(ek, { ...cur, photos: nextPhotos as any });
+    toast.success(`Widoczność pliku: ${visibilityLabel(visibility)}`);
   };
 
   const addExpense = async (row: { event_key: string; title: string; amount_pln: number; paid_by: string }) => {
@@ -790,10 +944,10 @@ export default function App() {
     const sb = getSupabase();
     if (sb) await sb.auth.signOut();
     setCurrentUser(null);
+    setNotifications([]);
     setStorageMode("auth");
   };
 
-  // 5 głównych zakładek — 5. to teraz "Znajomi" (Social)
   const navItems: { id: AppTab; label: string; icon: React.ReactNode; privateOnly?: boolean }[] = [
     { id: "start", label: "Start", icon: <IconHome size={18} stroke={1.75} /> },
     { id: "map", label: "Mapa", icon: <IconMap size={18} stroke={1.75} /> },
@@ -926,7 +1080,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Action Cluster: Spotlight + Awatar (Mój profil) + Menu */}
+          {/* Right Action Cluster: Spotlight + Dzwoneczek powiadomień + Awatar + Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -939,6 +1093,26 @@ export default function App() {
                 <IconCommand size={12} />K
               </span>
             </button>
+
+            {!isPublicView && storageMode === "supabase" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen(true);
+                  refreshNotifications();
+                }}
+                className="relative grid h-9 w-9 place-items-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+                title="Powiadomienia i zaproszenia"
+                aria-label="Powiadomienia"
+              >
+                <IconBell size={17} stroke={1.75} />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -right-1 -top-1 grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-[var(--accent-ink,#fff)]">
+                    {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {!isPublicView && (
               <button
@@ -1101,7 +1275,7 @@ export default function App() {
           </div>
         )}
 
-        {/* COMPACT SEARCH & FILTER BAR (hidden on Ja, Znajomi and Map on mobile if no filter) */}
+        {/* COMPACT SEARCH & FILTER BAR */}
         {activeTab !== "me" && activeTab !== "friends" && (
           <div className="mb-4 space-y-2">
             <div className="flex gap-2">
@@ -1230,6 +1404,7 @@ export default function App() {
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
                 artistsMetaCache={artistsMetaCache}
+                followingList={followingList}
                 editingConcert={editingConcert}
                 prefillConcert={prefillConcert}
                 onClearEditing={() => { setEditingConcert(null); setPrefillConcert(null); }}
@@ -1271,10 +1446,11 @@ export default function App() {
                   switchTab("add");
                 }}
                 onUploadEventPhotos={handleUploadEventPhotos}
+                onUpdateMediaVisibility={handleUpdateMediaVisibility}
                 onUploadEventPoster={async (ek, file) => {
                   toast.info("Zapisuję plakat...");
                   const cur = eventsMeta[ek] || { poster: "", poster_path: "", photos: [], lineup: [] };
-                  const u = await uploadImage(file, "poster");
+                  const u = await uploadMediaFile(file, "poster");
                   await persistEventMeta(ek, { ...cur, poster: u.url, poster_path: u.path });
                   toast.success("Zapisano plakat!");
                 }}
@@ -1284,7 +1460,7 @@ export default function App() {
                   await persistEventMeta(ek, { ...cur, poster: "", poster_path: "" });
                 }}
                 onRemovePhoto={async (ek, idx) => {
-                  if (!confirm("Usunąć zdjęcie?")) return;
+                  if (!confirm("Usunąć plik?")) return;
                   const cur = eventsMeta[ek] || {};
                   const photos = (cur.photos || []).filter((_, i) => i !== idx);
                   await persistEventMeta(ek, { ...cur, photos });
@@ -1530,6 +1706,23 @@ export default function App() {
           </div>
         </div>
       </BottomSheet>
+
+      {/* VAUL BOTTOM SHEET: POWIADOMIENIA (FAZA 3) */}
+      <NotificationsSheet
+        open={notifOpen}
+        onOpenChange={setNotifOpen}
+        notifications={notifications}
+        loading={notifLoading}
+        onRefresh={refreshNotifications}
+        onMarkAllRead={async () => {
+          if (!currentUser?.id) return;
+          await markAllNotificationsRead(currentUser.id);
+          setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+        }}
+        onDataChanged={async () => {
+          if (currentUser) await loadUserFromSupabase(currentUser, false);
+        }}
+      />
 
       <CommandPalette
         open={cmdkOpen}
