@@ -994,7 +994,7 @@ export const AddView: React.FC<AddViewProps> = ({
 
       {subTab === "database" && (
         <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
-          <table className="w-full border-collapse text-xs">
+          <table className="fl-responsive-cards w-full border-collapse text-xs">
             <thead>
               <tr className="border-b border-[var(--border)] bg-[var(--surface-2)] text-left text-[11px] font-semibold text-[var(--text-muted)]">
                 <th className="cursor-pointer px-3 py-2.5" onClick={() => toggleSort("data")}>Data ↕</th>
@@ -1015,9 +1015,9 @@ export const AddView: React.FC<AddViewProps> = ({
                 const cur = ((c as any).waluta || "PLN").toUpperCase();
                 return (
                   <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]">
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono">{c.data}</td>
-                    <td className="px-3 py-2.5 font-semibold">{c.artysta}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
+                    <td data-lbl="Data" className="whitespace-nowrap px-3 py-2.5 font-mono">{c.data}</td>
+                    <td data-lbl="Artysta" className="px-3 py-2.5 font-semibold">{c.artysta}</td>
+                    <td data-lbl="Rodzaj" className="whitespace-nowrap px-3 py-2.5">
                       <button
                         type="button"
                         disabled={savingRowId === c.id}
@@ -1033,19 +1033,19 @@ export const AddView: React.FC<AddViewProps> = ({
                         {isFest ? "Festiwal" : "Solowy"}
                       </button>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
+                    <td data-lbl="Widoczność" className="whitespace-nowrap px-3 py-2.5">
                       <VisibilityBadge
                         value={vis}
                         title="Kliknij, aby przełączyć: Publiczny → Znajomi → Tylko ja"
                         onClick={() => handleCycleRowVisibility(c)}
                       />
                     </td>
-                    <td className="px-3 py-2.5">{c.event}</td>
-                    <td className="px-3 py-2.5">{c.miasto}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[var(--text-muted)]">
+                    <td data-lbl="Event" className="px-3 py-2.5">{c.event}</td>
+                    <td data-lbl="Miasto" className="px-3 py-2.5">{c.miasto}</td>
+                    <td data-lbl="Cena" className="whitespace-nowrap px-3 py-2.5 font-mono text-[var(--text-muted)]">
                       {c.cena !== "" && c.cena != null ? `${c.cena} ${cur}` : "—"}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
+                    <td data-lbl="Akcje" className="whitespace-nowrap px-3 py-2.5">
                       <div className="flex gap-1">
                         <a
                           href={setlistSearchUrl(c)}

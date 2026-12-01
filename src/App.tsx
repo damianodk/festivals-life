@@ -174,6 +174,18 @@ export default function App() {
 
   const isPublicView = storageMode === "public";
 
+    useEffect(() => {
+    const origAlert = window.alert;
+    window.alert = (msg?: any) => {
+      const text = String(msg ?? "");
+      if (/błąd|nie udało|brak|error/i.test(text)) toast.error(text);
+      else toast.info(text);
+    };
+    return () => {
+      window.alert = origAlert;
+    };
+  }, []);
+
   const unreadNotifCount = useMemo(
     () => notifications.filter((n) => !n.is_read || n.action_status === "pending").length,
     [notifications]
@@ -1250,7 +1262,7 @@ export default function App() {
               <span className="font-display text-sm font-extrabold tracking-tight">FL</span>
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-base font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
+              <h1 className="brand-serif text-base tracking-tight sm:text-lg">FEST LIFE</h1>
               <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                 <span
                   className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${

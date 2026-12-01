@@ -45,6 +45,7 @@ import {
 import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
 import { KindToggle } from "./ui/SmoothControls";
+import { InfoTip } from "./ui/InfoTip";
 import {
   FriendOverlapBadge,
   matchUpcomingFriends,
@@ -962,7 +963,7 @@ export const StartView: React.FC<any> = (props) => {
       )}
 
       {/* 2. Skalibrowane KPI */}
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <section className="fl-kpi-grid grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-xs text-[var(--text-muted)]">Koncerty</div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
@@ -991,7 +992,7 @@ export const StartView: React.FC<any> = (props) => {
           </div>
         </div>
         <div className="fl-surface col-span-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:col-span-1">
-          <div className="text-xs text-[var(--text-muted)]">Muzyczne kilometry</div>
+          <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]"><span>Muzyczne kilometry</span><InfoTip title="Muzyczne kilometry" description="Szacowany dystans w obie strony (tam i z powrotem) liczony w linii prostej od Twojego Hometown do każdego miasta koncertowego oddalonego o ponad 15 km. Wiele koncertów na jednym festiwalu liczone jest jako jeden wyjazd." /></div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.totalKm.toLocaleString("pl-PL")}{" "}
             <span className="text-sm font-normal text-[var(--text-muted)]">km</span>
@@ -1333,7 +1334,7 @@ export const StartView: React.FC<any> = (props) => {
           <div className="fl-surface min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="mb-1 flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display text-sm font-bold">Koncerty solowe vs Festiwale</h3>
+                <div className="flex items-center gap-1.5"><h3 className="font-display text-sm font-bold">Koncerty solowe vs Festiwale</h3><InfoTip title="Koncerty solowe vs Festiwale" description="Porównanie liczby występów dedykowanych jednemu artyście z setami widzianymi w ramach festiwali. Rodzaj każdego wydarzenia możesz poprawić przyciskiem Uzupełnij." /></div>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   Stosunek koncertów dedykowanych jednemu artyście do występów festiwalowych (
                   <strong className="text-[var(--text)]">{stats.soloToFestRatio} : 1</strong>)
