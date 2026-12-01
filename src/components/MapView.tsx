@@ -19,6 +19,7 @@ import { THEME_PROFILES } from "../lib/themes";
 import { getSupabase } from "../lib/supabase";
 import { downloadCanvasPng } from "../lib/downloadImage";
 import { BottomSheet } from "./ui/BottomSheet";
+import { GlassSwitch } from "./ui/LiquidGlass";
 
 export type MapAudienceMode = "me" | "crew";
 
@@ -1130,31 +1131,25 @@ export const MapView: React.FC<MapViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setShowPoints((v) => !v)}
-              className={`fl-btn flex-col gap-1 !py-2.5 !text-[11px] ${showPoints ? "fl-btn-primary" : ""}`}
-            >
-              <IconMapPin size={15} />
-              Punkty: {showPoints ? "WŁ" : "WYŁ"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowArcs((v) => !v)}
-              className={`fl-btn flex-col gap-1 !py-2.5 !text-[11px] ${showArcs ? "fl-btn-primary" : ""}`}
-            >
-              <IconRoute size={15} />
-              Trasy: {showArcs ? "WŁ" : "WYŁ"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPitch3D((v) => !v)}
-              className={`fl-btn flex-col gap-1 !py-2.5 !text-[11px] ${pitch3D ? "fl-btn-primary" : ""}`}
-            >
-              <IconCompass size={15} />
-              Kąt 3D: {pitch3D ? "WŁ" : "WYŁ"}
-            </button>
+                    <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5">
+            <div className="flex items-center justify-between gap-3 py-3 text-xs">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <IconMapPin size={15} className="text-[var(--text-muted)]" /> Punkty miast
+              </span>
+              <GlassSwitch checked={showPoints} onCheckedChange={setShowPoints} aria-label="Punkty miast" />
+            </div>
+            <div className="flex items-center justify-between gap-3 py-3 text-xs">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <IconRoute size={15} className="text-[var(--text-muted)]" /> Łuki tras z bazy
+              </span>
+              <GlassSwitch checked={showArcs} onCheckedChange={setShowArcs} aria-label="Łuki tras z bazy" />
+            </div>
+            <div className="flex items-center justify-between gap-3 py-3 text-xs">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <IconCompass size={15} className="text-[var(--text-muted)]" /> Perspektywa 3D
+              </span>
+              <GlassSwitch checked={pitch3D} onCheckedChange={setPitch3D} aria-label="Perspektywa 3D" />
+            </div>
           </div>
 
           <button

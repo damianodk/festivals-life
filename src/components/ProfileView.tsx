@@ -39,6 +39,7 @@ import { VisibilityPicker } from "./ui/VisibilityPicker";
 import { ComboSelect } from "./ui/ComboSelect";
 import { PassportCard } from "./PassportCard";
 import { FinanceTab } from "./FinanceTab";
+import { GlassSwitch } from "./ui/LiquidGlass";
 
 interface ProfileViewProps {
   userEmail: string;
@@ -359,15 +360,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <IconWorld size={18} className="shrink-0 text-[var(--accent)]" />
               </div>
 
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5 py-2.5 text-xs">
                 <span className="font-semibold">Udostępnij mój profil publicznie</span>
-                <input
-                  type="checkbox"
+                <GlassSwitch
                   checked={pubDraft.is_public}
-                  onChange={(e) => setPubDraft((p) => ({ ...p, is_public: e.target.checked }))}
-                  className="h-4 w-4 accent-[var(--accent)]"
+                  onCheckedChange={(checked) => setPubDraft((p) => ({ ...p, is_public: checked }))}
+                  aria-label="Udostępnij mój profil publicznie"
                 />
-              </label>
+              </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

@@ -1,93 +1,21 @@
 /* ==========================================================================
-   FEST LIFE — Anti-AI Slop Design System (Web + Mobile PWA)
+   FEST LIFE — Clean Layout, Monochrome & Mobile Discipline (Original Fonts)
    ========================================================================== */
 
-:root {
-  --fs-xs: 12px;
-  --fs-card: 13px;
-  --fs-body: 14px;
-  --fs-card-title: 15px;
-  --fs-sec-title: 18px;
-  --fs-hero: 24px;
-  --font-sans-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-brand-serif: "Source Serif 4", Georgia, serif;
-}
-
-/* 1. Baza typografii i blokada poziomego overflow */
 html,
 body {
   max-width: 100vw;
   overflow-x: hidden;
-  font-family: var(--font-sans-ui) !important;
-  font-size: var(--fs-body);
-  font-weight: 400;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-.font-display {
-  font-family: var(--font-sans-ui) !important;
-}
-
-.brand-serif {
-  font-family: var(--font-brand-serif) !important;
-  font-weight: 500 !important;
-  letter-spacing: -0.02em;
-  font-style: normal;
-}
-
-/* 2. Spokojna hierarchia nagłówków (wagi 400/500, zero kursywy, zero krzyczącego UPPERCASE) */
 h1, h2, h3, h4 {
-  font-style: normal !important;
+  font-style: normal;
   text-wrap: balance;
 }
 
-h1 {
-  font-size: var(--fs-hero);
-  font-weight: 500 !important;
-  line-height: 1.15;
-  letter-spacing: -0.025em;
-}
-
-h2 {
-  font-size: var(--fs-sec-title);
-  font-weight: 500 !important;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  text-transform: none !important;
-}
-
-h3, h4 {
-  font-size: var(--fs-card-title);
-  font-weight: 500 !important;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  text-transform: none !important;
-}
-
-/* Uspokojenie nadmiernych wag Tailwinda (700/800 -> 500) w całym interfejsie */
-.font-extrabold,
-.font-bold {
-  font-weight: 500 !important;
-}
-
-.fl-btn,
-button,
-input,
-select,
-textarea {
-  font-family: var(--font-sans-ui);
-  font-size: var(--fs-card);
-  font-weight: 400;
-  text-transform: none;
-}
-
-.fl-btn {
-  font-weight: 500;
-  box-shadow: none !important;
-}
-
-/* Stabilne cyfry dla wszystkich KPI, tabel, dat i liczników */
+/* Stabilne cyfry dla KPI, tabel, dat i liczników */
 .tabular-nums,
 .kpi-val,
 table td,
@@ -96,16 +24,7 @@ table th,
   font-variant-numeric: tabular-nums;
 }
 
-.kpi-val {
-  font-weight: 500 !important;
-  line-height: 1.12;
-  letter-spacing: -0.03em;
-}
-
-/* 3. Płaskie karty, zero ciężkich cieni i zero dekoracyjnych gradientów */
 .fl-surface {
-  box-shadow: none !important;
-  border-width: 1px;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: break-word;
@@ -115,24 +34,12 @@ table th,
   min-width: 0;
 }
 
-/* Wyłączenie gradientów tła typu AI-mesh na kartach Hero */
-.otera-hero,
-.otera-hero::before,
-.otera-hero::after {
-  background-image: none !important;
-}
-
-/* Czyste ikony liniowe SVG (Tabler 1.5px) */
+/* Czyste ikony liniowe SVG */
 svg.tabler-icon {
-  stroke-width: 1.5 !important;
+  stroke-width: 1.65;
 }
 
-/* Spójny kolor suwaków z aktywnym motywem */
-input[type="range"] {
-  accent-color: var(--accent);
-}
-
-/* Zabezpieczenie pól formularzy (szczególnie input[type="date"] na iOS Safari) */
+/* Zabezpieczenie pól formularzy na iOS Safari */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 select,
 textarea {
@@ -142,7 +49,7 @@ textarea {
   box-sizing: border-box;
 }
 
-/* 4. ŚCISŁA MONOCHROMIA dla motywów Space (nasa) i Light / Volcano */
+/* ŚCISŁA MONOCHROMIA dla motywów Space (nasa) i Light / Volcano */
 [data-theme="nasa"] {
   --chart-1: #F0F6FC;
   --chart-2: #94A3B8;
@@ -166,7 +73,6 @@ textarea {
   --tooltip-text: #0D0D0F;
 }
 
-/* Usunięcie przecieków kolorów (amber/emerald/rose/red) w trybach monochromatycznych */
 [data-theme="nasa"] .text-amber-400,
 [data-theme="nasa"] .text-emerald-500,
 [data-theme="nasa"] .text-rose-500,
@@ -215,7 +121,7 @@ textarea {
   background-color: var(--accent) !important;
 }
 
-/* 5. Klikalna ikonka informacji (bez ucinanych dymków :hover) */
+/* Klikalna ikonka informacji (bez ucinanych dymków :hover) */
 .info-tip {
   display: inline-flex;
   align-items: center;
@@ -227,7 +133,7 @@ textarea {
   background: transparent;
   color: var(--text-muted);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
@@ -244,7 +150,7 @@ textarea {
   content: none !important;
 }
 
-/* 6. Siatki KPI, parzystość na mobile, szuflady Vaul i tabele -> pionowe karty */
+/* Siatki KPI, parzystość na mobile i tabele -> pionowe karty */
 .fl-kpi-grid > * {
   min-width: 0;
 }
@@ -255,18 +161,15 @@ textarea {
     gap: 10px !important;
   }
 
-  /* Ostatni nieparzysty kafelek KPI rozciąga się na 100% szerokości */
   .fl-kpi-grid > *:last-child:nth-child(odd) {
     grid-column: 1 / -1 !important;
   }
 
-  /* Szuflady Vaul na mobile: pełna szerokość, zaokrąglenie u góry, bezpieczny dół */
   [vaul-drawer] {
-    border-radius: 22px 22px 0 0 !important;
+    border-radius: 26px 26px 0 0 !important;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  /* Zamiana szerokich tabel (.fl-responsive-cards) w pionowe karty mobilne */
   table.fl-responsive-cards,
   table.fl-responsive-cards tbody {
     display: block;
@@ -283,7 +186,7 @@ textarea {
     gap: 6px;
     background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 12px;
     margin-bottom: 10px;
   }

@@ -76,6 +76,7 @@ import { ConcertMatchSheet, type MatchData } from "./components/ConcertMatchShee
 import { OnboardingSheet } from "./components/OnboardingSheet";
 import { NotificationsSheet } from "./components/NotificationsSheet";
 import { BottomSheet } from "./components/ui/BottomSheet";
+import { GlassSpinner, GlassTabBar } from "./components/ui/LiquidGlass";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -1262,7 +1263,7 @@ export default function App() {
               <span className="font-display text-sm font-extrabold tracking-tight">FL</span>
             </div>
             <div className="min-w-0">
-              <h1 className="brand-serif text-base tracking-tight sm:text-lg">FEST LIFE</h1>
+              <h1 className="font-display text-base font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
               <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                 <span
                   className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
@@ -1728,6 +1729,7 @@ export default function App() {
                 currentDisplayName={publicProfile.display_name}
                 allConcerts={allConcerts}
                 followingList={followingList}
+                artistsMetaCache={artistsMetaCache}
                 onSearchProfiles={searchPublicProfiles}
                 onFollow={followUser}
                 onUnfollow={unfollowUser}
@@ -1841,33 +1843,19 @@ export default function App() {
         </AnimatePresence>
       </div>
 
-      {/* NATIVE MOBILE BOTTOM TAB BAR */}
-      <nav
-        className="fixed bottom-0 left-0 right-0 z-[1400] grid border-t border-[var(--border)] bg-[var(--surface)]/95 px-2 pt-1.5 backdrop-blur-lg pb-safe md:hidden"
-        style={{ gridTemplateColumns: `repeat(${visibleNavItems.length}, 1fr)` }}
-      >
-        {visibleNavItems.map((item) => {
-          const active = activeTab === item.id;
-          const isAdd = item.id === "add";
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => (item.id === "start" ? goHomeReset() : switchTab(item.id))}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
-                isAdd
-                  ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                  : active
-                  ? "text-[var(--accent)]"
-                  : "text-[var(--text-muted)]"
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+            {/* FLOATING LIQUID GLASS MOBILE TAB BAR */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-3 z-[1400] flex justify-center px-3 pb-safe md:hidden">
+        <GlassTabBar
+          className="pointer-events-auto w-full max-w-[420px]"
+          value={activeTab}
+          onValueChange={(val) => (val === "start" ? goHomeReset() : switchTab(val as AppTab))}
+          items={visibleNavItems.map((item) => ({
+            value: item.id,
+            label: item.label,
+            icon: item.icon,
+          }))}
+        />
+      </div>
 
       {/* VAUL BOTTOM SHEET: FILTERS */}
       <BottomSheet
