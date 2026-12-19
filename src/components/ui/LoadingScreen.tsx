@@ -67,7 +67,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ theme }) => {
 
       <div className="pointer-events-none relative z-10 flex h-full w-full flex-col items-center justify-center px-6">
         <div className="lg-glass lg-glass-regular flex flex-col items-center gap-3.5 rounded-[32px] px-8 py-7 text-center">
-          <FestLifeLogo size={58} />
+          <FestLifeLogo size={68} />
           <div>
             <div className="font-display text-base font-extrabold tracking-tight">
               FEST LIFE

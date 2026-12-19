@@ -1252,7 +1252,7 @@ export default function App() {
             className="flex min-w-0 items-center gap-3 text-left"
             title="Wróć na Start i wyczyść filtry"
           >
-            <FestLifeLogo size={38} />
+            <FestLifeLogo size={44} />
             <div className="min-w-0">
               <h1 className="font-display text-base font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
               <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">

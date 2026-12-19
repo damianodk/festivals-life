@@ -946,9 +946,7 @@ export const StartView: React.FC<any> = (props) => {
               </div>
             </div>
 
-            {onOpenWrapped && (
-              
-            )}
+            
           </div>
         </section>
       )}
