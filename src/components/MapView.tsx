@@ -214,7 +214,7 @@ function getMapPalette(theme: ThemeId): MapPalette {
   };
 }
 
-function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.StyleSpecification {
+function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): string | maplibregl.StyleSpecification {
   if (mode === "satellite") {
     return {
       version: 8,
@@ -251,31 +251,10 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): maplibregl.S
     };
   }
 
-  // CARTO Raster Retina PNG — zawsze wysyła Access-Control-Allow-Origin: *, dzięki czemu eksport PNG działa w 100%
-  const cartoVariant = palette.isDark ? "dark_all" : "light_all";
-  return {
-    version: 8,
-    sources: {
-      cartoRaster: {
-        type: "raster",
-        tiles: [
-          `https://a.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
-          `https://b.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
-          `https://c.basemaps.cartocdn.com/${cartoVariant}/{z}/{x}/{y}@2x.png`,
-        ],
-        tileSize: 256,
-      },
-    },
-    layers: [
-      { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
-      {
-        id: "carto-raster",
-        type: "raster",
-        source: "cartoRaster",
-        paint: { "raster-opacity": 0.94 },
-      },
-    ],
-  };
+  // OpenFreeMap vector tiles — 100% darmowe, bez klucza API, pełny CORS dla PNG HD
+  return palette.isDark
+    ? "https://tiles.openfreemap.org/styles/dark"
+    : "https://tiles.openfreemap.org/styles/positron";
 }
 
 const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number; pitch: number }> = {

@@ -295,6 +295,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </section>
 
+      {/* Karta Wrapped Studio 9:16 przeniesiona ze strony głównej */}
+      <section className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 font-display text-sm font-extrabold">
+            <IconSparkles size={16} className="text-[var(--accent)]" />
+            <span>Wrapped Studio 9:16</span>
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            Karta podsumowania Stories — wygeneruj grafikę 1080×1920 z wybranego roku lub całej historii.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenWrapped}
+          className="fl-btn fl-btn-primary shrink-0 !px-4 !py-2 !text-xs"
+        >
+          Stwórz kartę na Stories
+        </button>
+      </section>
+
       {/* 2. Nawigacja sekcji profilu: Ustawienia | Paszport | Finanse (prywatne) */}
       <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
         {(

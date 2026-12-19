@@ -947,16 +947,7 @@ export const StartView: React.FC<any> = (props) => {
             </div>
 
             {onOpenWrapped && (
-              <button
-                type="button"
-                onClick={onOpenWrapped}
-                className="self-start rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)]/85 px-4 py-3 text-left backdrop-blur-sm hover:opacity-90 sm:self-center"
-              >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
-                  <IconSparkles size={15} /> Wrapped Studio 9:16
-                </div>
-                <div className="mt-0.5 text-xs text-[var(--text-muted)]">Stwórz kartę na Stories</div>
-              </button>
+              
             )}
           </div>
         </section>

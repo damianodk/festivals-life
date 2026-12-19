@@ -76,7 +76,9 @@ import { ConcertMatchSheet, type MatchData } from "./components/ConcertMatchShee
 import { OnboardingSheet } from "./components/OnboardingSheet";
 import { NotificationsSheet } from "./components/NotificationsSheet";
 import { BottomSheet } from "./components/ui/BottomSheet";
-import { GlassSpinner, GlassTabBar } from "./components/ui/LiquidGlass";
+import { GlassTabBar } from "./components/ui/LiquidGlass";
+import { LoadingScreen } from "./components/ui/LoadingScreen";
+import { FestLifeLogo } from "./components/ui/FestLifeLogo";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -1213,16 +1215,7 @@ export default function App() {
     .toUpperCase();
 
   if (storageMode === "loading") {
-    return (
-      <div className="grid min-h-screen place-items-center bg-[var(--bg)] text-[var(--text)]">
-        <div className="flex flex-col items-center gap-3">
-          <div className="grid h-12 w-12 place-items-center rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] font-display text-lg font-extrabold">
-            FL
-          </div>
-          <span className="font-mono text-xs text-[var(--text-muted)]">Ładowanie FEST LIFE...</span>
-        </div>
-      </div>
-    );
+    return <LoadingScreen theme={theme} />;
   }
 
   if (storageMode === "auth") {
@@ -1249,19 +1242,17 @@ export default function App() {
         onChange={handleImportFile}
       />
 
-      <div className="mx-auto max-w-[1320px] px-3.5 pt-3.5 sm:px-6 sm:pt-5">
+      <div className="lg-island-scrim" aria-hidden />
+      <div className="fl-app-shell mx-auto max-w-[1320px] px-3.5 sm:px-6">
         {/* TOPBAR */}
-        <header className="mb-4 flex items-center justify-between gap-3">
+        <header className="fl-sticky-header mb-4 flex items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={goHomeReset}
             className="flex min-w-0 items-center gap-3 text-left"
             title="Wróć na Start i wyczyść filtry"
           >
-            <div className="relative grid h-10 w-10 flex-shrink-0 place-items-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)]">
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              <span className="font-display text-sm font-extrabold tracking-tight">FL</span>
-            </div>
+            <FestLifeLogo size={38} />
             <div className="min-w-0">
               <h1 className="font-display text-base font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
               <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
