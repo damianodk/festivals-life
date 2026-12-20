@@ -54,6 +54,7 @@ interface FriendsViewProps {
   onFollow: (targetId: string) => Promise<void>;
   onUnfollow: (targetId: string) => Promise<void>;
   onOpenConcertMatch: (username: string) => Promise<void>;
+  onOpenFriendshipCard?: (username: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -187,6 +188,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   onFollow,
   onUnfollow,
   onOpenConcertMatch,
+  onOpenFriendshipCard,
   onOpenSettings,
 }) => {
   const [subTab, setSubTab] = useState<"feed" | "profiles" | "leaderboard">("feed");
@@ -1317,6 +1319,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                 >
                   <IconTrophy size={14} /> Match 1v1
                 </button>
+                {onOpenFriendshipCard && previewProfile.profile.id !== currentUserId && (<button type="button" onClick={() => { const u = previewProfile.profile.username; setPreviewProfile(null); onOpenFriendshipCard(u); }} className="fl-btn !px-3 !py-1.5 !text-xs"><IconUsers size={14} /> Karta Przyjaźni</button>)}
 
                 <a
                   href={`${location.origin}${location.pathname}?u=${encodeURIComponent(

@@ -79,6 +79,8 @@ import { BottomSheet } from "./components/ui/BottomSheet";
 import { GlassTabBar } from "./components/ui/LiquidGlass";
 import { LoadingScreen } from "./components/ui/LoadingScreen";
 import { FestLifeLogo } from "./components/ui/FestLifeLogo";
+import { Ticket3DSheet } from "./components/Ticket3DSheet";
+import { FriendshipCardSheet } from "./components/FriendshipCardSheet";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -131,6 +133,8 @@ export default function App() {
   const [tripExpenses, setTripExpenses] = useState<TripExpense[]>([]);
   const [crewCovers, setCrewCovers] = useState<Record<string, string>>(() => { try { return JSON.parse(localStorage.getItem("festivals_life_crew_covers_v1") || "{}"); } catch { return {}; } });
   const [mapAudience, setMapAudience] = useState<MapAudienceMode>("me");
+  const [ticketConcert, setTicketConcert] = useState<Concert | null>(null);
+  const [friendshipUsername, setFriendshipUsername] = useState<string | null>(null);
   const [travelMeta, setTravelMeta] = useState<Record<string, TravelInfo>>(() => {
     try { return JSON.parse(localStorage.getItem(TRAVEL_KEY) || "{}"); } catch { return {}; }
   });
@@ -1252,9 +1256,9 @@ export default function App() {
             className="flex min-w-0 items-center gap-3 text-left"
             title="Wróć na Start i wyczyść filtry"
           >
-            <FestLifeLogo size={44} />
+            <FestLifeLogo size={38} />
             <div className="min-w-0">
-              <h1 className="font-display text-base font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
+              <h1 className="whitespace-nowrap font-display text-[15px] font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
               <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                 <span
                   className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
@@ -1650,7 +1654,7 @@ export default function App() {
             )}
 
             {activeTab === "events" && (
-              <EventsView crewCovers={crewCovers}
+              <EventsView crewCovers={crewCovers} onOpenTicket={setTicketConcert}
                 allConcerts={allConcerts}
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
@@ -1730,7 +1734,7 @@ export default function App() {
             )}
 
             {activeTab === "me" && !isPublicView && (
-              <ProfileView
+              <ProfileView onOpenTicket={setTicketConcert}
                 userEmail={currentUser?.email || ""}
                 isCloud={storageMode === "supabase"}
                 avatarUrl={avatarUrl}
@@ -1957,6 +1961,8 @@ export default function App() {
         onSetTheme={applyTheme}
       />
 
+      <Ticket3DSheet open={!!ticketConcert} onOpenChange={(o) => !o && setTicketConcert(null)} concert={ticketConcert} allConcerts={allConcerts} eventsMeta={eventsMeta} artistsMetaCache={artistsMetaCache} isCloud={storageMode === "supabase"} />
+      <FriendshipCardSheet open={!!friendshipUsername} onOpenChange={(o) => !o && setFriendshipUsername(null)} friendUsername={friendshipUsername} settings={settings} cityCoords={cityCoords} />
       <WrappedStudioSheet
         open={wrappedOpen}
         onOpenChange={setWrappedOpen}

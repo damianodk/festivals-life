@@ -917,13 +917,13 @@ export const StartView: React.FC<any> = (props) => {
                   trasy
                 </p>
 
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-nowrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setDossierArtist(heroArtist.name)}
                     className="fl-btn fl-btn-primary !rounded-full !px-3.5 !py-1.5 !text-xs"
                   >
-                    Profil artysty <IconArrowUpRight size={14} />
+                    Profil <IconArrowUpRight size={14} />
                   </button>
                   {heroMeta?.preview_url && (
                     <button

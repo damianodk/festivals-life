@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   IconAward,
+  IconBuildingStadium,
   IconCamera,
   IconCheck,
   IconCopy,
@@ -37,9 +38,11 @@ import { CURRENCIES_LIST } from "../lib/catalogs";
 import type { VisibilityLevel } from "../lib/socialPhase3";
 import { VisibilityPicker } from "./ui/VisibilityPicker";
 import { ComboSelect } from "./ui/ComboSelect";
-import { PassportCard } from "./PassportCard";
-import { FinanceTab } from "./FinanceTab";
 import { GlassSwitch } from "./ui/LiquidGlass";
+import { DynamicIslandAvatar } from "./ui/DynamicIslandAvatar";
+import { PassportCard } from "./PassportCard";
+import { VenuePassport } from "./VenuePassport";
+import { FinanceTab } from "./FinanceTab";
 
 interface ProfileViewProps {
   userEmail: string;
@@ -71,6 +74,7 @@ interface ProfileViewProps {
   onFollow?: (targetId: string) => Promise<void>;
   onUnfollow?: (targetId: string) => Promise<void>;
   onOpenConcertMatch?: (username: string) => Promise<void>;
+  onOpenTicket?: (concert: Concert) => void;
   onAddBucket: (artist: string, notes: string) => Promise<void>;
   onDeleteBucket: (id: number) => Promise<void>;
   onOpenWrapped: () => void;
@@ -112,6 +116,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onStreamingChange,
   onSyncArtists,
   onSavePublicProfile,
+  onOpenTicket,
   onAddBucket,
   onDeleteBucket,
   onOpenWrapped,
@@ -122,6 +127,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [profileSubTab, setProfileSubTab] = useState<"settings" | "passport" | "finance">(
     "settings"
   );
+  const [passportMode, setPassportMode] = useState<"stamps" | "venues">("stamps");
 
   const [hometownInput, setHometownInput] = useState(settings.hometown || "Poznań");
   const [savingHome, setSavingHome] = useState(false);
@@ -206,77 +212,73 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onChange={handleAvatarSelected}
       />
 
-      {/* 1. Karta profilu z Awatarem */}
-      <section className="fl-surface otera-hero rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="relative shrink-0">
-              <div className="h-20 w-20 overflow-hidden rounded-full border-2 border-[var(--border-strong)] bg-[var(--surface-2)] shadow-md sm:h-24 sm:w-24">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt="Twój awatar"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="grid h-full w-full place-items-center font-display text-2xl font-extrabold">
-                    {initials}
-                  </div>
-                )}
-              </div>
-
-              {onUploadAvatar && (
+      {/* 1. Karta profilu: wyśrodkowany awatar przechodzący przez Dynamic Island + liczby KPI w 1 linii */}
+      <section className="fl-surface otera-hero rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-6 sm:p-6">
+        <div className="flex flex-col items-center text-center">
+          <DynamicIslandAvatar
+            src={avatarUrl}
+            initials={initials}
+            alt="Twój awatar"
+            avatarSize={88}
+            startOffsetY={118}
+            scrollDistance={135}
+            onPress={() => onUploadAvatar && avatarInputRef.current?.click()}
+            badge={
+              onUploadAvatar ? (
                 <button
                   type="button"
                   disabled={uploadingAvatar}
-                  onClick={() => avatarInputRef.current?.click()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    avatarInputRef.current?.click();
+                  }}
                   title="Zmień awatar"
                   aria-label="Zmień awatar"
-                  className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-md hover:opacity-90"
+                  className="grid h-8 w-8 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-md hover:opacity-90"
                 >
                   <IconCamera size={15} stroke={2} />
                 </button>
-              )}
-            </div>
+              ) : undefined
+            }
+          />
 
-            <div className="min-w-0">
-              <h2 className="truncate font-display text-xl font-extrabold sm:text-2xl">
-                {publicProfile.display_name ||
-                  (publicProfile.username ? `@${publicProfile.username}` : "Twój profil")}
-              </h2>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)]">
-                {publicProfile.username && (
-                  <span className="font-semibold text-[var(--accent)]">@{publicProfile.username}</span>
-                )}
-                <span className="truncate">{userEmail || "Tryb lokalny"}</span>
-              </div>
+          <h2 className="mt-3.5 max-w-full truncate font-display text-xl font-extrabold sm:text-2xl">
+            {publicProfile.display_name ||
+              (publicProfile.username ? `@${publicProfile.username}` : "Twój profil")}
+          </h2>
 
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                {onUploadAvatar && (
-                  <button
-                    type="button"
-                    disabled={uploadingAvatar}
-                    onClick={() => avatarInputRef.current?.click()}
-                    className="fl-btn !px-3 !py-1 !text-xs"
-                  >
-                    <IconCamera size={13} />
-                    {uploadingAvatar ? "Wysyłanie..." : avatarUrl ? "Zmień zdjęcie" : "Dodaj awatar"}
-                  </button>
-                )}
-                {avatarUrl && onRemoveAvatar && (
-                  <button
-                    type="button"
-                    onClick={onRemoveAvatar}
-                    className="fl-btn fl-btn-danger !px-2.5 !py-1 !text-xs"
-                  >
-                    <IconTrash size={13} /> Usuń
-                  </button>
-                )}
-              </div>
-            </div>
+          <div className="mt-0.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)]">
+            {publicProfile.username && (
+              <span className="font-semibold text-[var(--accent)]">@{publicProfile.username}</span>
+            )}
+            <span className="truncate">{userEmail || "Tryb lokalny"}</span>
           </div>
 
-          <div className="grid grid-cols-4 gap-2 sm:w-80">
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+            {onUploadAvatar && (
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                className="fl-btn !px-3 !py-1 !text-xs"
+              >
+                <IconCamera size={13} />
+                {uploadingAvatar ? "Wysyłanie..." : avatarUrl ? "Zmień zdjęcie" : "Dodaj awatar"}
+              </button>
+            )}
+            {avatarUrl && onRemoveAvatar && (
+              <button
+                type="button"
+                onClick={onRemoveAvatar}
+                className="fl-btn fl-btn-danger !px-2.5 !py-1 !text-xs"
+              >
+                <IconTrash size={13} /> Usuń
+              </button>
+            )}
+          </div>
+
+          {/* 4 kafelki KPI — liczby zawsze w jednej linii (bez łamania 3-cyfrowych wyników) */}
+          <div className="mt-5 grid w-full max-w-lg grid-cols-4 gap-2">
             {[
               { lbl: "Koncerty", val: quickStats.concerts },
               { lbl: "Artyści", val: quickStats.artists },
@@ -285,17 +287,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             ].map((s) => (
               <div
                 key={s.lbl}
-                className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/85 p-2.5 text-center backdrop-blur-sm"
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/85 px-1.5 py-2.5 text-center backdrop-blur-sm"
               >
-                <div className="tabular-nums font-display text-lg font-extrabold">{s.val}</div>
-                <div className="text-[10px] text-[var(--text-muted)]">{s.lbl}</div>
+                <div className="tabular-nums whitespace-nowrap font-display text-[15px] font-extrabold leading-tight tracking-tight sm:text-lg">
+                  {s.val}
+                </div>
+                <div className="mt-1 truncate text-[10px] text-[var(--text-muted)]">{s.lbl}</div>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* Karta Wrapped Studio 9:16 przeniesiona ze strony głównej */}
+      {/* Karta Wrapped Studio 9:16 */}
       <section className="fl-surface flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 font-display text-sm font-extrabold">
@@ -343,18 +347,51 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         })}
       </div>
 
-      {/* ZAKŁADKA PASZPORT */}
+      {/* ZAKŁADKA PASZPORT: Odznaki | Miejscówki */}
       {profileSubTab === "passport" && (
-        <PassportCard
-          concerts={allConcerts}
-          eventsMeta={eventsMeta}
-          settings={settings}
-          cityCoords={cityCoords}
-          ownerLabel={publicProfile.display_name || publicProfile.username || userEmail || "FEST LIFE"}
-        />
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
+            <button
+              type="button"
+              onClick={() => setPassportMode("stamps")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-bold transition-colors ${
+                passportMode === "stamps"
+                  ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              <IconAward size={15} /> Odznaki i Pieczątki
+            </button>
+            <button
+              type="button"
+              onClick={() => setPassportMode("venues")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-bold transition-colors ${
+                passportMode === "venues"
+                  ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              <IconBuildingStadium size={15} /> Paszport Miejscówek
+            </button>
+          </div>
+
+          {passportMode === "stamps" ? (
+            <PassportCard
+              concerts={allConcerts}
+              eventsMeta={eventsMeta}
+              settings={settings}
+              cityCoords={cityCoords}
+              ownerLabel={
+                publicProfile.display_name || publicProfile.username || userEmail || "FEST LIFE"
+              }
+            />
+          ) : (
+            <VenuePassport concerts={allConcerts} onOpenTicket={onOpenTicket} />
+          )}
+        </div>
       )}
 
-      {/* ZAKŁADKA FINANSE (widoczna wyłącznie dla właściciela konta) */}
+      {/* ZAKŁADKA FINANSE */}
       {profileSubTab === "finance" && (
         <FinanceTab
           allConcerts={allConcerts}
@@ -380,7 +417,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <IconWorld size={18} className="shrink-0 text-[var(--accent)]" />
               </div>
 
-                            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5 py-2.5 text-xs">
                 <span className="font-semibold">Udostępnij mój profil publicznie</span>
                 <GlassSwitch
                   checked={pubDraft.is_public}
@@ -592,7 +629,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </section>
           </div>
 
-          {/* Bucket List — Lista Marzeń */}
+          {/* Bucket List */}
           <section className="fl-surface space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
             <div>
               <h3 className="font-display text-base font-bold">

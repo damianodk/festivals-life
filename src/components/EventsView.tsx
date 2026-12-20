@@ -103,6 +103,7 @@ interface EventsViewProps {
     updates: BulkEventUpdatePayload
   ) => Promise<void>;
   onEditConcert: (c: Concert) => void;
+  onOpenTicket?: (c: Concert) => void;
   onDeleteConcert: (id: number) => Promise<void>;
   onFilterByCrew: (crew: string) => void;
   onAddClashSlot?: (slot: ClashSlot) => void;
@@ -133,6 +134,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onSaveConcert,
   onBulkUpdateEvent,
   onEditConcert,
+  onOpenTicket,
   onDeleteConcert,
   onFilterByCrew,
 }) => {

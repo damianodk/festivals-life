@@ -212,3 +212,36 @@ textarea {
     flex-shrink: 0;
   }
 }
+/* Naprawa wykresów Recharts: brak niebieskiej ramki focus, brak białych obramowań i czytelny tooltip w dark mode */
+.recharts-wrapper,
+.recharts-wrapper *,
+.recharts-surface,
+.recharts-sector,
+.recharts-pie-sector,
+svg:focus,
+svg *:focus {
+  outline: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+.recharts-pie-sector path,
+.recharts-sector {
+  stroke: none !important;
+}
+
+.recharts-default-tooltip {
+  background-color: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 14px !important;
+  color: var(--text) !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35) !important;
+  backdrop-filter: blur(18px);
+}
+
+.recharts-tooltip-label,
+.recharts-tooltip-item,
+.recharts-tooltip-item-name,
+.recharts-tooltip-item-value {
+  color: var(--text) !important;
+  font-weight: 600 !important;
+}

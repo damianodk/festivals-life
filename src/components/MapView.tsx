@@ -251,10 +251,26 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): string | map
     };
   }
 
-  // OpenFreeMap vector tiles — 100% darmowe, bez klucza API, pełny CORS dla PNG HD
-  return palette.isDark
-    ? "https://tiles.openfreemap.org/styles/dark"
-    : "https://tiles.openfreemap.org/styles/positron";
+  // ArcGIS Online Light/Dark Gray Canvas + Reference Labels — darmowe, bez klucza API, 100% raster CORS
+  const baseUrl = palette.isDark
+    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+  const refUrl = palette.isDark
+    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+    : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
+
+  return {
+    version: 8,
+    sources: {
+      canvasBase: { type: "raster", tiles: [baseUrl], tileSize: 256, maxzoom: 16 },
+      canvasRef: { type: "raster", tiles: [refUrl], tileSize: 256, maxzoom: 16 },
+    },
+    layers: [
+      { id: "bg", type: "background", paint: { "background-color": palette.bgTint } },
+      { id: "canvas-base", type: "raster", source: "canvasBase", paint: { "raster-opacity": 0.98 } },
+      { id: "canvas-ref", type: "raster", source: "canvasRef", paint: { "raster-opacity": 0.9 } },
+    ],
+  };
 }
 
 const SCOPE_CAMERA: Record<ScopePreset, { center: [number, number]; zoom: number; pitch: number }> = {
