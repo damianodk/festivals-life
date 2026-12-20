@@ -1,35 +1,50 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   IconAlignLeft,
   IconBuildingStadium,
   IconCalendarEvent,
   IconCamera,
+  IconCheck,
   IconClock,
+  IconCopy,
   IconExternalLink,
+  IconListDetails,
   IconMapPin,
   IconMusic,
   IconPencil,
+  IconSearch,
   IconStarFilled,
   IconTicket,
   IconTrash,
   IconUsers,
   IconWallet,
 } from "@tabler/icons-react";
-import type { ArtistMeta, Concert } from "../types";
+import type { ArtistMeta, Concert, StreamingProvider } from "../types";
 import { normalizeVisibility } from "../lib/socialPhase3";
+import {
+  type SetlistSearchItem,
+  type StoredSetlist,
+  buildSongStreamUrl,
+  searchSetlistsOnline,
+} from "../lib/radarAndSetlist";
 import type { LiveCameraPreset } from "./LiveCameraSheet";
 import { BottomSheet } from "./ui/BottomSheet";
 import { VisibilityBadge } from "./ui/VisibilityPicker";
+import { GlassSpinner } from "./ui/LiquidGlass";
 
 interface ConcertDetailSheetProps {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   concert: Concert | null;
   artistsMetaCache?: Record<string, ArtistMeta>;
+  streamingProvider?: StreamingProvider;
   isPublicView?: boolean;
+  isCloud?: boolean;
   onEdit?: (c: Concert) => void;
   onOpenTicket?: (c: Concert) => void;
   onOpenLiveCamera?: (preset: LiveCameraPreset) => void;
+  onSaveSetlist?: (concertId: number, setlist: StoredSetlist) => Promise<void>;
   onDelete?: (id: number) => void;
 }
 
@@ -38,12 +53,25 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
   onOpenChange,
   concert,
   artistsMetaCache = {},
+  streamingProvider = "spotify",
   isPublicView = false,
+  isCloud = false,
   onEdit,
   onOpenTicket,
   onOpenLiveCamera,
+  onSaveSetlist,
   onDelete,
 }) => {
+  const [fetchingSetlist, setFetchingSetlist] = useState(false);
+  const [candidates, setCandidates] = useState<SetlistSearchItem[]>([]);
+  const [showPicker, setShowPicker] = useState(false);
+
+  useEffect(() => {
+    setCandidates([]);
+    setShowPicker(false);
+    setFetchingSetlist(false);
+  }, [concert?.id, open]);
+
   if (!concert) return null;
 
   const extra = concert as any;
@@ -54,10 +82,71 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
   const priceNum = Number(extra.cena || 0);
   const currency = (extra.waluta || "PLN").trim();
   const notes = (extra.uwagi || extra.notatki || "").trim();
+  const storedSetlist: StoredSetlist | null =
+    extra.setlist && Array.isArray(extra.setlist.sets) ? extra.setlist : null;
 
-  const setlistUrl = `https://www.setlist.fm/search?query=${encodeURIComponent(
-    `${concert.artysta} ${concert.miasto || ""} ${concert.rok || ""}`.trim()
-  )}`;
+  const totalSongs = storedSetlist
+    ? storedSetlist.sets.reduce((sum, sec) => sum + sec.songs.length, 0)
+    : 0;
+
+  const setlistUrl =
+    storedSetlist?.url ||
+    `https://www.setlist.fm/search?query=${encodeURIComponent(
+      `${concert.artysta} ${concert.miasto || ""} ${concert.rok || ""}`.trim()
+    )}`;
+
+  const handleFindSetlist = async () => {
+    if (!isCloud) {
+      toast.info("Pobieranie setlisty wymaga trybu zalogowanego (Supabase).");
+      return;
+    }
+    setFetchingSetlist(true);
+    setShowPicker(true);
+    try {
+      const res = await searchSetlistsOnline({
+        artistName: concert.artysta,
+        cityName: concert.miasto || "",
+        year: concert.rok ? String(concert.rok) : "",
+      });
+      if (res.error) toast.error(res.error);
+      let list = res.results || [];
+      if (list.length === 0 && concert.miasto) {
+        const retry = await searchSetlistsOnline({
+          artistName: concert.artysta,
+          year: concert.rok ? String(concert.rok) : "",
+        });
+        list = retry.results || [];
+      }
+      setCandidates(list);
+      if (list.length === 0) {
+        toast.info("Nie znaleziono pasującej setlisty w bazie Setlist.fm.");
+      }
+    } finally {
+      setFetchingSetlist(false);
+    }
+  };
+
+  const handleCopySetlist = async () => {
+    if (!storedSetlist) return;
+    const lines: string[] = [
+      `${concert.artysta} — ${concert.event || concert.miasto} (${concert.data || concert.rok})`,
+      "",
+    ];
+    let num = 1;
+    for (const sec of storedSetlist.sets) {
+      lines.push(`[${sec.name}]`);
+      for (const s of sec.songs) {
+        lines.push(`${num++}. ${s.name}${s.cover ? ` (cover: ${s.cover})` : ""}`);
+      }
+      lines.push("");
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join("\n").trim());
+      toast.success("Skopiowano pełną setlistę do schowka!");
+    } catch {
+      toast.error("Nie udało się skopiować setlisty.");
+    }
+  };
 
   return (
     <BottomSheet
@@ -68,7 +157,6 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
       maxWidthClass="max-w-lg"
     >
       <div className="space-y-4 pb-6">
-        {/* Karta nagłówkowa z portretem artysty */}
         <div className="fl-surface otera-hero flex items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)]">
             {artistMeta?.image_url ? (
@@ -109,7 +197,6 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Siatka szczegółów */}
         <div className="grid grid-cols-2 gap-2.5 text-xs">
           <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 p-3">
             <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
@@ -167,7 +254,10 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
         {timeStr && (
           <div className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3.5 py-2 text-xs text-[var(--text-muted)]">
             <IconClock size={14} className="shrink-0 text-[var(--accent)]" />
-            <span>Godzina rozpoczęcia: <strong className="font-mono text-[var(--text)]">{timeStr}</strong></span>
+            <span>
+              Godzina rozpoczęcia:{" "}
+              <strong className="font-mono text-[var(--text)]">{timeStr}</strong>
+            </span>
           </div>
         )}
 
@@ -180,7 +270,129 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
           </div>
         )}
 
-        {/* Akcje główne */}
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/60 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-display text-xs font-extrabold">
+              <IconListDetails size={15} className="text-[var(--accent)]" />
+              <span>Setlista {totalSongs > 0 ? `(${totalSongs} utworów)` : ""}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {storedSetlist && (
+                <button
+                  type="button"
+                  onClick={handleCopySetlist}
+                  className="fl-btn !px-2.5 !py-1 !text-[10px]"
+                >
+                  <IconCopy size={12} /> Kopiuj
+                </button>
+              )}
+              {!isPublicView && isCloud && onSaveSetlist && (
+                <button
+                  type="button"
+                  disabled={fetchingSetlist}
+                  onClick={handleFindSetlist}
+                  className="fl-btn !px-2.5 !py-1 !text-[10px]"
+                >
+                  <IconSearch size={12} /> {storedSetlist ? "Zmień" : "Pobierz z Setlist.fm"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {fetchingSetlist && (
+            <div className="flex items-center justify-center gap-2 py-4 text-xs text-[var(--text-muted)]">
+              <GlassSpinner size="sm" />
+              <span>Szukanie setlisty na Setlist.fm...</span>
+            </div>
+          )}
+
+          {showPicker && !fetchingSetlist && candidates.length > 0 && (
+            <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                Wybierz właściwy występ, aby zapisać setlistę:
+              </div>
+              {candidates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={async () => {
+                    if (!onSaveSetlist) return;
+                    await onSaveSetlist(concert.id, {
+                      id: cand.id,
+                      url: cand.url,
+                      tour: cand.tour,
+                      sets: cand.sets,
+                    });
+                    setShowPicker(false);
+                    setCandidates([]);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-left text-[11px] hover:border-[var(--accent)]"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold">
+                      {cand.date} • {cand.venue || cand.city}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--text-muted)]">
+                      {cand.city}, {cand.country}
+                      {cand.tour ? ` • ${cand.tour}` : ""}
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-bold text-[var(--accent)]">
+                    <IconCheck size={12} /> {cand.songsCount} utw.
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {storedSetlist && !showPicker && (
+            <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
+              {storedSetlist.sets.map((sec, sIdx) => (
+                <div key={`${sec.name}-${sIdx}`}>
+                  <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                    {sec.name}
+                  </div>
+                  <ol className="space-y-1">
+                    {sec.songs.map((song, idx) => (
+                      <li key={`${song.name}-${idx}`}>
+                        <a
+                          href={buildSongStreamUrl(concert.artysta, song.name, streamingProvider)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs transition-colors hover:bg-[var(--surface)]"
+                          title={`Otwórz w ${streamingProvider}`}
+                        >
+                          <span className="min-w-0 truncate">
+                            <span className="mr-2 font-mono text-[10px] text-[var(--text-muted)]">
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                            <span className={song.tape ? "italic opacity-75" : "font-medium"}>
+                              {song.name}
+                            </span>
+                            {song.cover && (
+                              <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
+                                (cover: {song.cover})
+                              </span>
+                            )}
+                          </span>
+                          <IconExternalLink size={11} className="shrink-0 text-[var(--text-muted)]" />
+                        </a>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!storedSetlist && !showPicker && !fetchingSetlist && (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Brak zapisanej setlisty. Kliknij <strong>Pobierz z Setlist.fm</strong>, aby przypiąć listę zagranych utworów do tego koncertu.
+            </p>
+          )}
+        </div>
+
         <div className="grid grid-cols-2 gap-2 pt-1">
           {!isPublicView && onEdit && (
             <button

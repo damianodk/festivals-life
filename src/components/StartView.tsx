@@ -46,6 +46,7 @@ import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
 import { KindToggle } from "./ui/SmoothControls";
 import { InfoTip } from "./ui/InfoTip";
+import { RadarRecommendationsStrip } from "./RadarRecommendationsStrip";
 import {
   FriendOverlapBadge,
   matchUpcomingFriends,
@@ -1006,6 +1007,18 @@ export const StartView: React.FC<any> = (props) => {
           />
         </div>
       </section>
+
+      {/* 3.5 Propozycje nadchodzących koncertów (GPS + gust + odkrycia w okolicy) */}
+      {!isFiltered && !props.isPublicView && props.onRefreshRadarGps && (
+        <RadarRecommendationsStrip
+          recommendations={props.radarRecommendations || []}
+          loading={Boolean(props.radarLoading)}
+          userLocation={props.userGeoLocation || null}
+          onRefreshGps={props.onRefreshRadarGps}
+          onOpenFullRadar={props.onOpenFullRadar || (() => {})}
+          onAddToUpcoming={props.onAddRadarToUpcoming || (async () => {})}
+        />
+      )}
 
       {/* 4. Galeria Top Artyści */}
       <section>

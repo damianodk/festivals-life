@@ -7,6 +7,7 @@ import {
   IconAdjustmentsHorizontal,
   IconBell,
   IconCommand,
+  IconCompass,
   IconDownload,
   IconHome,
   IconLogout,
@@ -84,6 +85,18 @@ import { Ticket3DSheet } from "./components/Ticket3DSheet";
 import { FriendshipCardSheet } from "./components/FriendshipCardSheet";
 import { LiveCameraSheet, type LiveCameraPreset } from "./components/LiveCameraSheet";
 import { ConcertDetailSheet } from "./components/ConcertDetailSheet";
+import { RadarView } from "./components/RadarView";
+import { SetlistSmartImport } from "./components/SetlistSmartImport";
+import {
+  type EnrichedRadarEvent,
+  type RadarEventItem,
+  type StoredSetlist,
+  type UserGeoLocation,
+  detectUserGpsLocation,
+  enrichRadarEvents,
+  fetchConcertRadar,
+  selectBalancedRecommendations,
+} from "./lib/radarAndSetlist";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -138,6 +151,12 @@ export default function App() {
   const [mapAudience, setMapAudience] = useState<MapAudienceMode>("me");
   const [ticketConcert, setTicketConcert] = useState<Concert | null>(null);
   const [detailConcert, setDetailConcert] = useState<Concert | null>(null);
+  const [mapSectionMode, setMapSectionMode] = useState<"archive" | "radar">("archive");
+  const [pendingSetlist, setPendingSetlist] = useState<StoredSetlist | null>(null);
+  const [userGeoLocation, setUserGeoLocation] = useState<UserGeoLocation | null>(null);
+  const [radarRawEvents, setRadarRawEvents] = useState<RadarEventItem[]>([]);
+  const [radarLoading, setRadarLoading] = useState(false);
+  const radarAutoLoadedRef = useRef(false);
   const [friendshipUsername, setFriendshipUsername] = useState<string | null>(null);
   const [liveCameraOpen, setLiveCameraOpen] = useState(false);
   const [liveCameraPreset, setLiveCameraPreset] = useState<LiveCameraPreset | null>(null);
@@ -722,18 +741,20 @@ export default function App() {
       toast.success("Zaktualizowano koncert!");
     } else {
       let newId = Math.max(0, ...allConcerts.map((c) => c.id || 0)) + 1;
+      const recToInsert = pendingSetlist ? { ...rec, setlist: pendingSetlist } : rec;
       if (storageMode === "supabase" && sb && currentUser) {
         const { data, error } = await sb
           .from("concerts")
-          .insert({ ...rec, user_id: currentUser.id } as any)
+          .insert({ ...recToInsert, user_id: currentUser.id } as any)
           .select()
           .single();
         if (error) { toast.error(error.message); return; }
         newId = data.id;
       }
       savedId = newId;
-      const next = [...allConcerts, { ...rec, id: newId } as Concert];
+      const next = [...allConcerts, { ...recToInsert, id: newId } as Concert];
       setAllConcerts(next);
+      if (pendingSetlist) setPendingSetlist(null);
       if (storageMode === "offline") localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       toast.success("Dodano koncert do historii!");
       syncArtistsFromEdge(next, false);
@@ -862,6 +883,19 @@ export default function App() {
     toast.success(`Zaktualizowano cały event (${ids.length} konc.)!`);
   };
 
+  const handleSaveConcertSetlist = async (concertId: number, setlist: StoredSetlist) => {
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb) {
+      const { error } = await sb.from("concerts").update({ setlist } as any).eq("id", concertId);
+      if (error) { toast.error("Nie udało się zapisać setlisty: " + error.message); return; }
+    }
+    const next = allConcerts.map((c) => (c.id === concertId ? ({ ...c, setlist } as any) : c));
+    setAllConcerts(next);
+    setDetailConcert((prev) => (prev && prev.id === concertId ? ({ ...prev, setlist } as any) : prev));
+    if (storageMode === "offline") localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    toast.success("Zapisano pełną setlistę przy koncercie!");
+  };
+
   const deleteConcert = async (id: number) => {
     if (!confirm("Usunąć ten koncert?")) return;
     const sb = getSupabase();
@@ -876,7 +910,8 @@ export default function App() {
     item: Omit<UpcomingConcert, "id"> & { visibility?: VisibilityLevel; waluta?: string },
     ticketFile: File | null,
     hotel: string,
-    transport: string
+    transport: string,
+    stayOnTab = false
   ) => {
     const sb = getSupabase();
     let ticketPath = item.ticket_file_path || "";
@@ -907,7 +942,96 @@ export default function App() {
       localStorage.setItem(TRAVEL_KEY, JSON.stringify(nextTm));
     }
     toast.success("Zapisano nadchodzący wyjazd!");
-    setActiveTab("start");
+    if (!stayOnTab) setActiveTab("start");
+  };
+
+  const favoriteRadarArtists = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of allConcerts) {
+      if (c.artysta) counts.set(c.artysta, (counts.get(c.artysta) || 0) + 1);
+    }
+    const topSeen = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([a]) => a);
+    const fromBucket = bucketList.slice(0, 4).map((b) => b.artist);
+    return [...new Set([...fromBucket, ...topSeen])].slice(0, 8);
+  }, [allConcerts, bucketList]);
+
+  const refreshRadarWithGps = useCallback(
+    async (force = false) => {
+      if (storageMode !== "supabase") return;
+      setRadarLoading(true);
+      try {
+        const loc = await detectUserGpsLocation(
+          cityCoords,
+          settings.hometown || "Poznań",
+          settings.hometown_coords
+        );
+        setUserGeoLocation(loc);
+        const res = await fetchConcertRadar({
+          city: "",
+          lat: loc.lat,
+          lng: loc.lng,
+          radiusKm: 250,
+          favoriteArtists: favoriteRadarArtists,
+          force,
+        });
+        setRadarRawEvents(res.events || []);
+      } catch {
+        // cichy fallback
+      } finally {
+        setRadarLoading(false);
+      }
+    },
+    [storageMode, cityCoords, settings.hometown, settings.hometown_coords, favoriteRadarArtists]
+  );
+
+  useEffect(() => {
+    if (storageMode !== "supabase" || radarAutoLoadedRef.current) return;
+    radarAutoLoadedRef.current = true;
+    refreshRadarWithGps(false);
+  }, [storageMode, refreshRadarWithGps]);
+
+  const enrichedRadarEvents = useMemo<EnrichedRadarEvent[]>(() => {
+    const coords: [number, number] = userGeoLocation
+      ? [userGeoLocation.lat, userGeoLocation.lng]
+      : settings.hometown_coords || [52.4064, 16.9252];
+    return enrichRadarEvents(radarRawEvents, allConcerts, bucketList, coords, cityCoords);
+  }, [radarRawEvents, allConcerts, bucketList, userGeoLocation, settings.hometown_coords, cityCoords]);
+
+  const balancedRadarRecommendations = useMemo(
+    () => selectBalancedRecommendations(enrichedRadarEvents, 8),
+    [enrichedRadarEvents]
+  );
+
+  const addRadarEventToUpcoming = async (ev: RadarEventItem) => {
+    const yr = parseInt((ev.date || "").slice(0, 4), 10) || new Date().getFullYear();
+    await saveUpcoming(
+      {
+        rok: yr,
+        event: ev.title || ev.artist,
+        artysta: ev.artist || ev.title,
+        data: ev.date || "",
+        dzien: "",
+        godzina: ev.time || "",
+        miejsce: ev.venue || "",
+        miasto: ev.city || "",
+        kraj: ev.country || "Polska",
+        gatunek: ev.genre || "",
+        z_kim: "",
+        cena: ev.priceMin != null ? String(ev.priceMin) : "",
+        waluta: (ev.currency || defaultCurrency || "PLN").toUpperCase(),
+        uwagi: `Źródło: ${ev.sourceLabel}${ev.ticketUrl ? ` • ${ev.ticketUrl}` : ""}`,
+        ticket_file_path: "",
+        ticket_url: ev.ticketUrl || "",
+        visibility: defaultVisibility,
+      } as any,
+      null,
+      "",
+      "",
+      true
+    );
   };
 
   const completeUpcoming = async (id: number) => {
@@ -1614,41 +1738,143 @@ export default function App() {
                 }}
                 onCompleteUpcoming={completeUpcoming}
                 onDeleteUpcoming={deleteUpcoming}
+                radarRecommendations={balancedRadarRecommendations}
+                radarLoading={radarLoading}
+                userGeoLocation={userGeoLocation}
+                onRefreshRadarGps={() => refreshRadarWithGps(true)}
+                onOpenFullRadar={() => { setMapSectionMode("radar"); switchTab("map"); }}
+                onAddRadarToUpcoming={addRadarEventToUpcoming}
                 onGoAddUpcoming={() => { setAddSubTab("upcoming"); switchTab("add"); }}
               />
             )}
 
-            {activeTab === "map" && (
-              <MapView
-                concerts={filteredConcerts}
-                settings={settings}
-                cityCoords={cityCoords}
-                theme={theme}
-                isPublicView={isPublicView}
-                audienceMode={mapAudience}
-                onAudienceModeChange={setMapAudience}
-              />
+                        {activeTab === "map" && (
+              <div className="space-y-4">
+                {!isPublicView && (
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMapSectionMode("archive")}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition-colors ${
+                        mapSectionMode === "archive"
+                          ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      <IconMap size={15} /> Mapa Archiwum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapSectionMode("radar")}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition-colors ${
+                        mapSectionMode === "radar"
+                          ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      <IconCompass size={15} /> Radar PL
+                    </button>
+                  </div>
+                )}
+
+                {mapSectionMode === "archive" || isPublicView ? (
+                  <MapView
+                    concerts={filteredConcerts}
+                    settings={settings}
+                    cityCoords={cityCoords}
+                    theme={theme}
+                    isPublicView={isPublicView}
+                    audienceMode={mapAudience}
+                    onAudienceModeChange={setMapAudience}
+                    radarEvents={enrichedRadarEvents}
+                    radarLoading={radarLoading}
+                    userGeoLocation={userGeoLocation}
+                    onRefreshRadarGps={() => refreshRadarWithGps(true)}
+                    onAddRadarToUpcoming={addRadarEventToUpcoming}
+                  />
+                ) : (
+                  <RadarView
+                    allConcerts={allConcerts}
+                    bucketList={bucketList}
+                    settings={settings}
+                    isCloud={storageMode === "supabase"}
+                    onAddToUpcoming={async (ev) => {
+                      const yr = parseInt((ev.date || "").slice(0, 4), 10) || new Date().getFullYear();
+                      await saveUpcoming(
+                        {
+                          rok: yr,
+                          event: ev.title || ev.artist,
+                          artysta: ev.artist || ev.title,
+                          data: ev.date || "",
+                          dzien: "",
+                          godzina: ev.time || "",
+                          miejsce: ev.venue || "",
+                          miasto: ev.city || "",
+                          kraj: ev.country || "Polska",
+                          gatunek: ev.genre || "",
+                          z_kim: "",
+                          cena: ev.priceMin != null ? String(ev.priceMin) : "",
+                          waluta: (ev.currency || defaultCurrency || "PLN").toUpperCase(),
+                          uwagi: `Źródło: ${ev.sourceLabel}${ev.ticketUrl ? ` • ${ev.ticketUrl}` : ""}`,
+                          ticket_file_path: "",
+                          ticket_url: ev.ticketUrl || "",
+                          visibility: defaultVisibility,
+                        } as any,
+                        null,
+                        "",
+                        ""
+                      );
+                    }}
+                  />
+                )}
+              </div>
             )}
 
-            {activeTab === "add" && !isPublicView && (
-              <AddView
-                subTab={addSubTab}
-                onSubTabChange={setAddSubTab}
-                allConcerts={allConcerts}
-                filteredConcerts={filteredConcerts}
-                eventsMeta={eventsMeta}
-                artistsMetaCache={artistsMetaCache}
-                followingList={followingList}
-                defaultCurrency={defaultCurrency}
-                defaultVisibility={defaultVisibility}
-                editingConcert={editingConcert}
-                prefillConcert={prefillConcert}
-                onClearEditing={() => { setEditingConcert(null); setPrefillConcert(null); }}
-                onSaveConcert={saveConcert}
-                onDeleteConcert={deleteConcert}
-                onEditConcert={(c) => { setEditingConcert(c); setAddSubTab("concert"); }}
-                onSaveUpcoming={saveUpcoming}
-              />
+                        {activeTab === "add" && !isPublicView && (
+              <div className="space-y-4">
+                {addSubTab === "concert" && !editingConcert && (
+                  <SetlistSmartImport
+                    isCloud={storageMode === "supabase"}
+                    attachedSetlist={pendingSetlist}
+                    onClearAttached={() => setPendingSetlist(null)}
+                    onApplySetlist={(item) => {
+                      setPrefillConcert({
+                        artysta: item.artist,
+                        data: item.date,
+                        rok: item.year,
+                        miejsce: item.venue,
+                        miasto: item.city,
+                        kraj: item.country || "Polska",
+                        event: item.tour || "",
+                      });
+                      setPendingSetlist({
+                        id: item.id,
+                        url: item.url,
+                        tour: item.tour,
+                        sets: item.sets,
+                      });
+                    }}
+                  />
+                )}
+                <AddView
+                  subTab={addSubTab}
+                  onSubTabChange={setAddSubTab}
+                  allConcerts={allConcerts}
+                  filteredConcerts={filteredConcerts}
+                  eventsMeta={eventsMeta}
+                  artistsMetaCache={artistsMetaCache}
+                  followingList={followingList}
+                  defaultCurrency={defaultCurrency}
+                  defaultVisibility={defaultVisibility}
+                  editingConcert={editingConcert}
+                  prefillConcert={prefillConcert}
+                  onClearEditing={() => { setEditingConcert(null); setPrefillConcert(null); setPendingSetlist(null); }}
+                  onSaveConcert={saveConcert}
+                  onDeleteConcert={deleteConcert}
+                  onEditConcert={(c) => { setEditingConcert(c); setAddSubTab("concert"); }}
+                  onSaveUpcoming={saveUpcoming}
+                />
+              </div>
             )}
 
             {activeTab === "events" && (
@@ -1965,7 +2191,10 @@ export default function App() {
         onOpenChange={(o) => !o && setDetailConcert(null)}
         concert={detailConcert}
         artistsMetaCache={artistsMetaCache}
+        streamingProvider={streamingProvider}
         isPublicView={isPublicView}
+        isCloud={storageMode === "supabase"}
+        onSaveSetlist={handleSaveConcertSetlist}
         onEdit={(c) => {
           setEditingConcert(c);
           setAddSubTab("concert");

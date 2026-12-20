@@ -5,11 +5,17 @@ import { toast } from "sonner";
 import {
   IconAdjustmentsHorizontal,
   IconCalendarEvent,
+  IconCheck,
   IconCompass,
   IconDownload,
+  IconExternalLink,
   IconMapPin,
   IconMusic,
+  IconPlus,
+  IconRefresh,
   IconRoute,
+  IconSparkles,
+  IconStarFilled,
   IconUser,
   IconUsers,
 } from "@tabler/icons-react";
@@ -18,6 +24,13 @@ import { getCityCoords, haversineKm } from "../lib/geo";
 import { THEME_PROFILES } from "../lib/themes";
 import { getSupabase } from "../lib/supabase";
 import { downloadCanvasPng } from "../lib/downloadImage";
+import {
+  type EnrichedRadarEvent,
+  type RadarEventItem,
+  type UserGeoLocation,
+  downloadRadarIcs,
+  getPolishTicketSearchLinks,
+} from "../lib/radarAndSetlist";
 import { BottomSheet } from "./ui/BottomSheet";
 import { GlassSwitch } from "./ui/LiquidGlass";
 
@@ -31,6 +44,11 @@ interface MapViewProps {
   isPublicView?: boolean;
   audienceMode?: MapAudienceMode;
   onAudienceModeChange?: (mode: MapAudienceMode) => void;
+  radarEvents?: EnrichedRadarEvent[];
+  radarLoading?: boolean;
+  userGeoLocation?: UserGeoLocation | null;
+  onRefreshRadarGps?: () => void;
+  onAddRadarToUpcoming?: (ev: RadarEventItem) => Promise<void>;
 }
 
 type BasemapMode = "auto" | "osm" | "satellite";
@@ -63,6 +81,17 @@ interface ScreenCluster {
   radius: number;
   count: number;
   points: CityPoint[];
+}
+
+interface RadarScreenCluster {
+  x: number;
+  y: number;
+  radius: number;
+  lat: number;
+  lng: number;
+  city: string;
+  hasBucket: boolean;
+  events: EnrichedRadarEvent[];
 }
 
 interface MapPalette {
@@ -101,6 +130,13 @@ const EXTRA_CITIES: Record<string, [number, number]> = {
   singapur: [1.3521, 103.8198],
   singapore: [1.3521, 103.8198],
   "hradec kralove": [50.2104, 15.8252],
+};
+
+const REASON_LABELS: Record<EnrichedRadarEvent["reason"], string> = {
+  bucket: "Lista Marzeń",
+  seen: "Znasz na żywo",
+  genre: "Twój gatunek",
+  discovery: "Odkrycie w okolicy",
 };
 
 function resolveCoords(
@@ -251,7 +287,6 @@ function buildBasemapStyle(mode: BasemapMode, palette: MapPalette): string | map
     };
   }
 
-  // ArcGIS Online Light/Dark Gray Canvas + Reference Labels — darmowe, bez klucza API, 100% raster CORS
   const baseUrl = palette.isDark
     ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
     : "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
@@ -287,12 +322,18 @@ export const MapView: React.FC<MapViewProps> = ({
   isPublicView = false,
   audienceMode: controlledAudience,
   onAudienceModeChange,
+  radarEvents = [],
+  radarLoading = false,
+  userGeoLocation = null,
+  onRefreshRadarGps,
+  onAddRadarToUpcoming,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const hitTargetsRef = useRef<ScreenCluster[]>([]);
+  const radarHitTargetsRef = useRef<RadarScreenCluster[]>([]);
 
   const [scope, setScope] = useState<ScopePreset>("pl");
   const [internalAudience, setInternalAudience] = useState<MapAudienceMode>("me");
@@ -311,13 +352,36 @@ export const MapView: React.FC<MapViewProps> = ({
   const [showPoints, setShowPoints] = useState<boolean>(true);
   const [showArcs, setShowArcs] = useState<boolean>(true);
   const [pitch3D, setPitch3D] = useState<boolean>(true);
+  const [showRadarProposals, setShowRadarProposals] = useState<boolean>(false);
+
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [selectedCity, setSelectedCity] = useState<CityPoint | null>(null);
+  const [selectedRadarCluster, setSelectedRadarCluster] = useState<RadarScreenCluster | null>(null);
+  const [addedRadarIds, setAddedRadarIds] = useState<Record<string, boolean>>({});
   const [exporting, setExporting] = useState<boolean>(false);
 
   const palette = useMemo(() => getMapPalette(theme), [theme]);
   const heatLut = useMemo(() => buildHeatLut(palette.heatStops), [palette.heatStops]);
   const homeLatLng = settings.hometown_coords || [52.4064, 16.9252];
+
+  const handleToggleRadarProposals = (next: boolean) => {
+    setShowRadarProposals(next);
+    if (next && radarEvents.length === 0 && onRefreshRadarGps) {
+      onRefreshRadarGps();
+    }
+  };
+
+  const geoRadarPoints = useMemo(() => {
+    return radarEvents
+      .map((ev) => {
+        const fallback = ev.city ? resolveCoords(ev.city, cityCoords) : null;
+        const lat = ev.resolvedLat ?? fallback?.[0] ?? null;
+        const lng = ev.resolvedLng ?? fallback?.[1] ?? null;
+        if (lat == null || lng == null) return null;
+        return { ev, lat, lng };
+      })
+      .filter((x): x is { ev: EnrichedRadarEvent; lat: number; lng: number } => Boolean(x));
+  }, [radarEvents, cityCoords]);
 
   useEffect(() => {
     if (isPublicView || audienceMode !== "crew") return;
@@ -446,6 +510,9 @@ export const MapView: React.FC<MapViewProps> = ({
     showPoints,
     showArcs,
     pitch3D,
+    showRadarProposals,
+    geoRadarPoints,
+    userGeoLocation,
   });
   stateRef.current = {
     cityPoints,
@@ -458,6 +525,9 @@ export const MapView: React.FC<MapViewProps> = ({
     showPoints,
     showArcs,
     pitch3D,
+    showRadarProposals,
+    geoRadarPoints,
+    userGeoLocation,
   };
 
   const dotColorForCount = useCallback(
@@ -486,6 +556,9 @@ export const MapView: React.FC<MapViewProps> = ({
       intensity: inten,
       showPoints: sPts,
       showArcs: sArcs,
+      showRadarProposals: sRadar,
+      geoRadarPoints: rPts,
+      userGeoLocation: uGeo,
     } = stateRef.current;
 
     const cssW = canvas.clientWidth;
@@ -506,188 +579,291 @@ export const MapView: React.FC<MapViewProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    if (!pts.length) {
-      hitTargetsRef.current = [];
-      return;
-    }
-
     const zoom = map.getZoom();
-    const projected = pts.map((pt) => {
-      const p = map.project([pt.lng, pt.lat]);
-      return { pt, x: p.x, y: p.y };
-    });
 
-    // 1. HeatMapa
-    const hw = Math.max(1, Math.floor(cssW / 2));
-    const hh = Math.max(1, Math.floor(cssH / 2));
-    if (!heatCanvasRef.current) {
-      heatCanvasRef.current = document.createElement("canvas");
-    }
-    const heatCanvas = heatCanvasRef.current;
-    if (heatCanvas.width !== hw || heatCanvas.height !== hh) {
-      heatCanvas.width = hw;
-      heatCanvas.height = hh;
-    }
-    const hctx = heatCanvas.getContext("2d", { willReadFrequently: true });
-    if (hctx) {
-      hctx.clearRect(0, 0, hw, hh);
-      const zoomScale = Math.max(0.65, Math.min(1.65, zoom / 5.0));
-      const baseR = Math.max(12, (rad * zoomScale) / 2);
+    if (pts.length > 0) {
+      const projected = pts.map((pt) => {
+        const p = map.project([pt.lng, pt.lat]);
+        return { pt, x: p.x, y: p.y };
+      });
 
-      for (const item of projected) {
-        const hx = item.x / 2;
-        const hy = item.y / 2;
-        if (hx < -baseR * 2 || hx > hw + baseR * 2 || hy < -baseR * 2 || hy > hh + baseR * 2) {
-          continue;
+      // 1. HeatMapa
+      const hw = Math.max(1, Math.floor(cssW / 2));
+      const hh = Math.max(1, Math.floor(cssH / 2));
+      if (!heatCanvasRef.current) {
+        heatCanvasRef.current = document.createElement("canvas");
+      }
+      const heatCanvas = heatCanvasRef.current;
+      if (heatCanvas.width !== hw || heatCanvas.height !== hh) {
+        heatCanvas.width = hw;
+        heatCanvas.height = hh;
+      }
+      const hctx = heatCanvas.getContext("2d", { willReadFrequently: true });
+      if (hctx) {
+        hctx.clearRect(0, 0, hw, hh);
+        const zoomScale = Math.max(0.65, Math.min(1.65, zoom / 5.0));
+        const baseR = Math.max(12, (rad * zoomScale) / 2);
+
+        for (const item of projected) {
+          const hx = item.x / 2;
+          const hy = item.y / 2;
+          if (hx < -baseR * 2 || hx > hw + baseR * 2 || hy < -baseR * 2 || hy > hh + baseR * 2) {
+            continue;
+          }
+          const weight = 0.28 + 0.72 * Math.sqrt(item.pt.count / mx);
+          const rHere = baseR * (0.78 + 0.48 * weight);
+          const alpha = Math.min(0.96, weight * (0.24 + inten * 0.095));
+
+          const grad = hctx.createRadialGradient(hx, hy, 0, hx, hy, rHere);
+          grad.addColorStop(0, `rgba(0,0,0,${alpha.toFixed(3)})`);
+          grad.addColorStop(0.5, `rgba(0,0,0,${(alpha * 0.48).toFixed(3)})`);
+          grad.addColorStop(1, "rgba(0,0,0,0)");
+          hctx.fillStyle = grad;
+          hctx.beginPath();
+          hctx.arc(hx, hy, rHere, 0, Math.PI * 2);
+          hctx.fill();
         }
-        const weight = 0.28 + 0.72 * Math.sqrt(item.pt.count / mx);
-        const rHere = baseR * (0.78 + 0.48 * weight);
-        const alpha = Math.min(0.96, weight * (0.24 + inten * 0.095));
 
-        const grad = hctx.createRadialGradient(hx, hy, 0, hx, hy, rHere);
-        grad.addColorStop(0, `rgba(0,0,0,${alpha.toFixed(3)})`);
-        grad.addColorStop(0.5, `rgba(0,0,0,${(alpha * 0.48).toFixed(3)})`);
-        grad.addColorStop(1, "rgba(0,0,0,0)");
-        hctx.fillStyle = grad;
-        hctx.beginPath();
-        hctx.arc(hx, hy, rHere, 0, Math.PI * 2);
-        hctx.fill();
+        const img = hctx.getImageData(0, 0, hw, hh);
+        const data = img.data;
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a > 4) {
+            data[i] = lut.r[a];
+            data[i + 1] = lut.g[a];
+            data[i + 2] = lut.b[a];
+            data[i + 3] = lut.a[a];
+          }
+        }
+        hctx.putImageData(img, 0, 0);
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(heatCanvas, 0, 0, cssW, cssH);
+        ctx.restore();
       }
 
-      const img = hctx.getImageData(0, 0, hw, hh);
-      const data = img.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const a = data[i + 3];
-        if (a > 4) {
-          data[i] = lut.r[a];
-          data[i + 1] = lut.g[a];
-          data[i + 2] = lut.b[a];
-          data[i + 3] = lut.a[a];
+      // 2. Łuki tras
+      if (sArcs) {
+        const hp = map.project([home[1], home[0]]);
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = pal.arcColor;
+
+        for (const item of projected) {
+          if (item.pt.kmFromHome <= 15) continue;
+          const dx = item.x - hp.x;
+          const dy = item.y - hp.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 10) continue;
+
+          const mxp = (hp.x + item.x) / 2;
+          const myp = (hp.y + item.y) / 2;
+          const lift = Math.min(dist * 0.24, 95);
+          const cx = mxp - (dy / dist) * lift * 0.35;
+          const cy = myp - lift;
+
+          ctx.globalAlpha = 0.42 + (item.pt.count / mx) * 0.36;
+          ctx.lineWidth = 1.3 + (item.pt.count / mx) * 1.4;
+          ctx.beginPath();
+          ctx.moveTo(hp.x, hp.y);
+          ctx.quadraticCurveTo(cx, cy, item.x, item.y);
+          ctx.stroke();
         }
+        ctx.restore();
       }
-      hctx.putImageData(img, 0, 0);
-      ctx.save();
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(heatCanvas, 0, 0, cssW, cssH);
-      ctx.restore();
-    }
 
-    // 2. Łuki tras
-    if (sArcs) {
-      const hp = map.project([home[1], home[0]]);
-      ctx.save();
-      ctx.lineCap = "round";
-      ctx.setLineDash([5, 5]);
-      ctx.strokeStyle = pal.arcColor;
+      // 3. Klastry punktów archiwum
+      const clusters: ScreenCluster[] = [];
+      if (sPts) {
+        const clusterDist = zoom < 6.4 ? 34 : 0;
 
-      for (const item of projected) {
-        if (item.pt.kmFromHome <= 15) continue;
-        const dx = item.x - hp.x;
-        const dy = item.y - hp.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 10) continue;
-
-        const mxp = (hp.x + item.x) / 2;
-        const myp = (hp.y + item.y) / 2;
-        const lift = Math.min(dist * 0.24, 95);
-        const cx = mxp - (dy / dist) * lift * 0.35;
-        const cy = myp - lift;
-
-        ctx.globalAlpha = 0.42 + (item.pt.count / mx) * 0.36;
-        ctx.lineWidth = 1.3 + (item.pt.count / mx) * 1.4;
-        ctx.beginPath();
-        ctx.moveTo(hp.x, hp.y);
-        ctx.quadraticCurveTo(cx, cy, item.x, item.y);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    // 3. Klastry punktów
-    const clusters: ScreenCluster[] = [];
-    if (sPts) {
-      const clusterDist = zoom < 6.4 ? 34 : 0;
-
-      for (const item of projected) {
-        if (item.x < -40 || item.x > cssW + 40 || item.y < -40 || item.y > cssH + 40) {
-          continue;
-        }
-        let merged = false;
-        if (clusterDist > 0) {
-          for (const cl of clusters) {
-            if (Math.hypot(item.x - cl.x, item.y - cl.y) < clusterDist) {
-              cl.points.push(item.pt);
-              cl.count += item.pt.count;
-              merged = true;
-              break;
+        for (const item of projected) {
+          if (item.x < -40 || item.x > cssW + 40 || item.y < -40 || item.y > cssH + 40) {
+            continue;
+          }
+          let merged = false;
+          if (clusterDist > 0) {
+            for (const cl of clusters) {
+              if (Math.hypot(item.x - cl.x, item.y - cl.y) < clusterDist) {
+                cl.points.push(item.pt);
+                cl.count += item.pt.count;
+                merged = true;
+                break;
+              }
             }
+          }
+          if (!merged) {
+            clusters.push({
+              x: item.x,
+              y: item.y,
+              radius: 10,
+              count: item.pt.count,
+              points: [item.pt],
+            });
+          }
+        }
+
+        for (const cl of clusters) {
+          const isMulti = cl.points.length > 1;
+          cl.radius = isMulti
+            ? Math.min(28, 13 + Math.sqrt(cl.count) * 1.9)
+            : Math.min(26, 7.5 + Math.sqrt(cl.count / mx) * 17.5);
+        }
+        clusters.sort((a, b) => a.count - b.count);
+
+        for (const cl of clusters) {
+          const isMulti = cl.points.length > 1;
+          const fill = dotColorForCount(cl.count, mx, pal.heatStops);
+
+          ctx.save();
+          ctx.shadowColor = "rgba(0,0,0,0.38)";
+          ctx.shadowBlur = 10;
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          ctx.lineWidth = isMulti ? 2.6 : 2.1;
+          ctx.strokeStyle = pal.circleStroke;
+          ctx.beginPath();
+          ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (cl.count >= 2 || isMulti) {
+            ctx.fillStyle = pal.textColor;
+            ctx.font = `800 ${cl.radius >= 18 ? 12 : 10.5}px system-ui, -apple-system, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(String(cl.count), cl.x, cl.y + 0.5);
+          }
+
+          if (!isMulti && zoom >= 5.1 && cl.count >= 6) {
+            const lbl = cl.points[0].city;
+            ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+            const tw = ctx.measureText(lbl).width + 10;
+            const lx = cl.x - tw / 2;
+            const ly = cl.y + cl.radius + 4;
+            ctx.fillStyle = pal.labelBg;
+            ctx.beginPath();
+            ctx.roundRect(lx, ly, tw, 16, 8);
+            ctx.fill();
+            ctx.fillStyle = pal.labelText;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(lbl, cl.x, ly + 8.5);
+          }
+        }
+      }
+      hitTargetsRef.current = clusters;
+    } else {
+      hitTargetsRef.current = [];
+    }
+
+    // 4. Warstwa „Propozycje nadchodzących koncertów” + punkt GPS użytkownika
+    const radarClusters: RadarScreenCluster[] = [];
+    if (sRadar) {
+      if (uGeo?.isGps) {
+        const gp = map.project([uGeo.lng, uGeo.lat]);
+        if (gp.x > -30 && gp.x < cssW + 30 && gp.y > -30 && gp.y < cssH + 30) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(gp.x, gp.y, 16, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(59, 130, 246, 0.24)";
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(gp.x, gp.y, 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = "#3B82F6";
+          ctx.fill();
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = "#FFFFFF";
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      for (const item of rPts) {
+        const p = map.project([item.lng, item.lat]);
+        if (p.x < -36 || p.x > cssW + 36 || p.y < -36 || p.y > cssH + 36) continue;
+
+        let merged = false;
+        for (const rc of radarClusters) {
+          if (Math.hypot(p.x - rc.x, p.y - rc.y) < 30) {
+            rc.events.push(item.ev);
+            if (item.ev.inBucketList) rc.hasBucket = true;
+            merged = true;
+            break;
           }
         }
         if (!merged) {
-          clusters.push({
-            x: item.x,
-            y: item.y,
-            radius: 10,
-            count: item.pt.count,
-            points: [item.pt],
+          radarClusters.push({
+            x: p.x,
+            y: p.y,
+            radius: 13,
+            lat: item.lat,
+            lng: item.lng,
+            city: item.ev.city || "Polska",
+            hasBucket: item.ev.inBucketList,
+            events: [item.ev],
           });
         }
       }
 
-      for (const cl of clusters) {
-        const isMulti = cl.points.length > 1;
-        cl.radius = isMulti
-          ? Math.min(28, 13 + Math.sqrt(cl.count) * 1.9)
-          : Math.min(26, 7.5 + Math.sqrt(cl.count / mx) * 17.5);
-      }
-      clusters.sort((a, b) => a.count - b.count);
+      for (const rc of radarClusters) {
+        rc.radius = Math.min(22, 11 + Math.sqrt(rc.events.length) * 3.2);
 
-      for (const cl of clusters) {
-        const isMulti = cl.points.length > 1;
-        const fill = dotColorForCount(cl.count, mx, pal.heatStops);
-
+        // Poświata kobaltowa
         ctx.save();
-        ctx.shadowColor = "rgba(0,0,0,0.38)";
-        ctx.shadowBlur = 10;
-        ctx.fillStyle = fill;
         ctx.beginPath();
-        ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+        ctx.arc(rc.x, rc.y, rc.radius + 6, 0, Math.PI * 2);
+        ctx.fillStyle = rc.hasBucket
+          ? "rgba(96, 165, 250, 0.36)"
+          : "rgba(59, 130, 246, 0.24)";
+        ctx.fill();
+
+        // Główny punkt propozycji (kobaltowy niebieski Liquid Glass)
+        ctx.shadowColor = "rgba(37, 99, 235, 0.55)";
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = rc.hasBucket ? "#2563EB" : "#3B82F6";
+        ctx.beginPath();
+        ctx.arc(rc.x, rc.y, rc.radius, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
-        ctx.lineWidth = isMulti ? 2.6 : 2.1;
-        ctx.strokeStyle = pal.circleStroke;
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = "#EFF6FF";
         ctx.beginPath();
-        ctx.arc(cl.x, cl.y, cl.radius, 0, Math.PI * 2);
+        ctx.arc(rc.x, rc.y, rc.radius, 0, Math.PI * 2);
         ctx.stroke();
 
-        if (cl.count >= 2 || isMulti) {
-          ctx.fillStyle = pal.textColor;
-          ctx.font = `800 ${cl.radius >= 18 ? 12 : 10.5}px system-ui, -apple-system, sans-serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(String(cl.count), cl.x, cl.y + 0.5);
-        }
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "800 11px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const badgeTxt =
+          rc.events.length > 1 ? String(rc.events.length) : rc.hasBucket ? "★" : "♪";
+        ctx.fillText(badgeTxt, rc.x, rc.y + 0.5);
 
-        if (!isMulti && zoom >= 5.1 && cl.count >= 6) {
-          const lbl = cl.points[0].city;
-          ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+        if (zoom >= 5.0) {
+          const lbl = `${rc.city} (${rc.events.length})`;
+          ctx.font = "700 10px system-ui, -apple-system, sans-serif";
           const tw = ctx.measureText(lbl).width + 10;
-          const lx = cl.x - tw / 2;
-          const ly = cl.y + cl.radius + 4;
-          ctx.fillStyle = pal.labelBg;
+          const lx = rc.x - tw / 2;
+          const ly = rc.y - rc.radius - 20;
+          ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
           ctx.beginPath();
           ctx.roundRect(lx, ly, tw, 16, 8);
           ctx.fill();
-          ctx.fillStyle = pal.labelText;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(lbl, cl.x, ly + 8.5);
+          ctx.strokeStyle = "rgba(96, 165, 250, 0.5)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = "#EFF6FF";
+          ctx.fillText(lbl, rc.x, ly + 8.5);
         }
       }
     }
-
-    hitTargetsRef.current = clusters;
+    radarHitTargetsRef.current = radarClusters;
   }, [dotColorForCount]);
 
   useEffect(() => {
@@ -716,6 +892,17 @@ export const MapView: React.FC<MapViewProps> = ({
       drawOverlay();
     });
 
+    const findRadarHit = (px: number, py: number): RadarScreenCluster | null => {
+      const targets = radarHitTargetsRef.current;
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const rc = targets[i];
+        if (Math.hypot(px - rc.x, py - rc.y) <= rc.radius + 8) {
+          return rc;
+        }
+      }
+      return null;
+    };
+
     const findHit = (px: number, py: number): ScreenCluster | null => {
       const targets = hitTargetsRef.current;
       for (let i = targets.length - 1; i >= 0; i--) {
@@ -728,11 +915,23 @@ export const MapView: React.FC<MapViewProps> = ({
     };
 
     map.on("mousemove", (e) => {
-      const hit = findHit(e.point.x, e.point.y);
+      const hit = findRadarHit(e.point.x, e.point.y) || findHit(e.point.x, e.point.y);
       map.getCanvas().style.cursor = hit ? "pointer" : "";
     });
 
     map.on("click", (e) => {
+      const radarHit = findRadarHit(e.point.x, e.point.y);
+      if (radarHit) {
+        setSelectedRadarCluster(radarHit);
+        map.flyTo({
+          center: [radarHit.lng, radarHit.lat],
+          zoom: Math.max(map.getZoom(), 6.8),
+          pitch: stateRef.current.pitch3D ? 24 : 0,
+          duration: 500,
+        });
+        return;
+      }
+
       const hit = findHit(e.point.x, e.point.y);
       if (!hit) return;
       if (hit.points.length > 1) {
@@ -793,11 +992,22 @@ export const MapView: React.FC<MapViewProps> = ({
 
   useEffect(() => {
     drawOverlay();
-  }, [cityPoints, palette, radius, intensity, showPoints, showArcs, drawOverlay]);
+  }, [
+    cityPoints,
+    palette,
+    radius,
+    intensity,
+    showPoints,
+    showArcs,
+    showRadarProposals,
+    geoRadarPoints,
+    userGeoLocation,
+    drawOverlay,
+  ]);
 
   useEffect(() => {
     mapRef.current?.easeTo({ pitch: pitch3D ? SCOPE_CAMERA[scope].pitch : 0, duration: 350 });
-  }, [pitch3D]);
+  }, [pitch3D, scope]);
 
   const jumpToScope = (nextScope: ScopePreset) => {
     setScope(nextScope);
@@ -827,7 +1037,6 @@ export const MapView: React.FC<MapViewProps> = ({
     setExporting(true);
 
     try {
-      // Wymuś świeże wyrenderowanie klatki WebGL przed przechwyceniem bufora
       await new Promise<void>((resolve) => {
         const timeout = window.setTimeout(resolve, 350);
         map.once("render", () => {
@@ -897,7 +1106,6 @@ export const MapView: React.FC<MapViewProps> = ({
             : "Zapisano HeatMapę w jakości HD!"
         );
       } catch {
-        // Fallback, jeśli wybrany podkład (np. OSM/Satelita) zablokował CORS
         const fallbackCanvas = buildFinalCanvas(false);
         await downloadCanvasPng(fallbackCanvas, filename);
         toast.success("Zapisano warstwę HeatMapy PNG!");
@@ -917,66 +1125,105 @@ export const MapView: React.FC<MapViewProps> = ({
       {/* 1. WebGL Basemap */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
-      {/* 2. Nakładka Retina: HeatMapa + Trasy + Klastry */}
+      {/* 2. Nakładka Retina: HeatMapa + Trasy + Klastry + Propozycje Radaru */}
       <canvas
         ref={overlayRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
         style={{ zIndex: 2 }}
       />
 
-      {/* 3. Czysty górny pasek: wyłącznie Polska/Europa/Świat + 2 ikony (Ustawienia i Eksport) */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-center justify-between gap-2 pl-10">
-        <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/92 p-1 shadow-lg backdrop-blur-md">
-          {(
-            [
-              { id: "pl", label: "Polska" },
-              { id: "eu", label: "Europa" },
-              { id: "world", label: "Świat" },
-            ] as { id: ScopePreset; label: string }[]
-          ).map((item) => (
+      {/* 3. Górny pasek: Polska/Europa/Świat + szybki przełącznik "Propozycje nadchodzących" + Ustawienia i Eksport */}
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-col gap-2 pl-10">
+        <div className="flex items-center justify-between gap-2">
+          <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/92 p-1 shadow-lg backdrop-blur-md">
+            {(
+              [
+                { id: "pl", label: "Polska" },
+                { id: "eu", label: "Europa" },
+                { id: "world", label: "Świat" },
+              ] as { id: ScopePreset; label: string }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => jumpToScope(item.id)}
+                className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 ${
+                  scope === item.id
+                    ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
             <button
-              key={item.id}
               type="button"
-              onClick={() => jumpToScope(item.id)}
-              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 ${
-                scope === item.id
-                  ? "bg-[var(--accent)] text-[var(--accent-ink,#fff)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              onClick={() => setSettingsOpen(true)}
+              className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-lg backdrop-blur-md hover:opacity-90 ${
+                audienceMode === "crew" || showRadarProposals
+                  ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]"
+                  : "border-[var(--border-strong)] bg-[var(--surface)]/92 text-[var(--text)]"
               }`}
+              title="Ustawienia i warstwy mapy"
+              aria-label="Ustawienia HeatMapy"
             >
-              {item.label}
+              <IconAdjustmentsHorizontal size={17} stroke={1.8} />
+              {(audienceMode === "crew" || showRadarProposals) && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[#3B82F6]" />
+              )}
             </button>
-          ))}
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={handleExportHD}
+              className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-lg hover:opacity-90 disabled:opacity-50"
+              title="Zapisz PNG (HD)"
+              aria-label="Zapisz PNG HD"
+            >
+              <IconDownload size={17} stroke={1.9} />
+            </button>
+          </div>
         </div>
 
-        <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-lg backdrop-blur-md hover:opacity-90 ${
-              audienceMode === "crew"
-                ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]"
-                : "border-[var(--border-strong)] bg-[var(--surface)]/92 text-[var(--text)]"
-            }`}
-            title="Ustawienia i tryb HeatMapy (Ja / Ekipa)"
-            aria-label="Ustawienia HeatMapy"
-          >
-            <IconAdjustmentsHorizontal size={17} stroke={1.8} />
-            {audienceMode === "crew" && (
-              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+        {/* Kompaktowa pigułka włączania warstwy „Propozycje nadchodzących koncertów” */}
+        {!isPublicView && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleToggleRadarProposals(!showRadarProposals)}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold shadow-md backdrop-blur-md transition-colors ${
+                showRadarProposals
+                  ? "border-[#60A5FA] bg-[#2563EB] text-white"
+                  : "border-[var(--border-strong)] bg-[var(--surface)]/90 text-[var(--text)] hover:border-[#3B82F6]"
+              }`}
+            >
+              <IconSparkles size={13} />
+              <span>Propozycje nadchodzących</span>
+              {showRadarProposals && (
+                <span className="rounded-full bg-white/20 px-1.5 font-mono text-[10px]">
+                  {radarLoading ? "..." : geoRadarPoints.length}
+                </span>
+              )}
+            </button>
+
+            {showRadarProposals && onRefreshRadarGps && (
+              <button
+                type="button"
+                disabled={radarLoading}
+                onClick={onRefreshRadarGps}
+                className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/90 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text)] shadow-md backdrop-blur-md"
+                title="Odśwież pozycję GPS i koncerty w okolicy"
+              >
+                <IconMapPin size={12} className="text-[#3B82F6]" />
+                <span>{userGeoLocation?.isGps ? userGeoLocation.city : "GPS"}</span>
+                <IconRefresh size={11} className={radarLoading ? "animate-spin" : ""} />
+              </button>
             )}
-          </button>
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={handleExportHD}
-            className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-lg hover:opacity-90 disabled:opacity-50"
-            title="Zapisz PNG (HD)"
-            aria-label="Zapisz PNG HD"
-          >
-            <IconDownload size={17} stroke={1.9} />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 4. Pływający dolny pasek Top Miasta */}
@@ -1021,6 +1268,11 @@ export const MapView: React.FC<MapViewProps> = ({
                   <strong className="tabular-nums text-[var(--text)]">
                     {totalRoundTripKm.toLocaleString("pl-PL")} km
                   </strong>
+                  {showRadarProposals && (
+                    <>
+                      {" "}• <strong className="text-[#60A5FA]">+{geoRadarPoints.length} propozycji</strong>
+                    </>
+                  )}
                 </>
               )}
             </span>
@@ -1126,7 +1378,19 @@ export const MapView: React.FC<MapViewProps> = ({
             </div>
           </div>
 
-                    <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5">
+          <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/75 px-3.5">
+            {!isPublicView && (
+              <div className="flex items-center justify-between gap-3 py-3 text-xs">
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <IconSparkles size={15} className="text-[#3B82F6]" /> Propozycje nadchodzących koncertów
+                </span>
+                <GlassSwitch
+                  checked={showRadarProposals}
+                  onCheckedChange={handleToggleRadarProposals}
+                  aria-label="Propozycje nadchodzących koncertów"
+                />
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3 py-3 text-xs">
               <span className="inline-flex items-center gap-2 font-medium">
                 <IconMapPin size={15} className="text-[var(--text-muted)]" /> Punkty miast
@@ -1161,7 +1425,129 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Szuflada Vaul: Szczegóły wybranego miasta */}
+      {/* Szuflada Vaul: Propozycje nadchodzących koncertów w wybranym punkcie mapy */}
+      <BottomSheet
+        open={!!selectedRadarCluster}
+        onOpenChange={(o) => !o && setSelectedRadarCluster(null)}
+        title={
+          selectedRadarCluster
+            ? `Propozycje: ${selectedRadarCluster.city}`
+            : "Propozycje nadchodzących koncertów"
+        }
+        description={
+          selectedRadarCluster
+            ? `${selectedRadarCluster.events.length} nadchodzących wydarzeń dopasowanych do Twojego gustu i okolicy`
+            : ""
+        }
+        maxWidthClass="max-w-lg"
+      >
+        {selectedRadarCluster && (
+          <div className="max-h-[60vh] space-y-2.5 overflow-y-auto pb-4 pr-1">
+            {[...selectedRadarCluster.events]
+              .sort((a, b) => b.matchScore - a.matchScore || a.date.localeCompare(b.date))
+              .map((ev) => {
+                const isAdded = Boolean(addedRadarIds[ev.id]);
+                const links = getPolishTicketSearchLinks(ev.artist || ev.title, ev.city).slice(0, 4);
+
+                return (
+                  <div
+                    key={ev.id}
+                    className={`space-y-2.5 rounded-2xl border p-3.5 text-xs ${
+                      ev.reason === "bucket"
+                        ? "border-[#3B82F6] bg-[var(--surface-2)]"
+                        : "border-[var(--border)] bg-[var(--surface-2)]/75"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              ev.reason === "bucket"
+                                ? "bg-[#2563EB] text-white"
+                                : "border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)]"
+                            }`}
+                          >
+                            {ev.reason === "bucket" ? (
+                              <IconStarFilled size={10} />
+                            ) : (
+                              <IconSparkles size={10} />
+                            )}
+                            {ev.reason === "seen"
+                              ? `Widziany ${ev.seenCount}×`
+                              : REASON_LABELS[ev.reason]}
+                          </span>
+                          {ev.distanceKm != null && (
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                              ~{ev.distanceKm} km od Ciebie
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 font-display text-sm font-extrabold">
+                          {ev.artist || ev.title}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          {ev.venue ? `${ev.venue} · ` : ""}
+                          {ev.city} • {ev.date}
+                          {ev.time ? ` ${ev.time}` : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onAddRadarToUpcoming && (
+                        <button
+                          type="button"
+                          disabled={isAdded}
+                          onClick={async () => {
+                            await onAddRadarToUpcoming(ev);
+                            setAddedRadarIds((prev) => ({ ...prev, [ev.id]: true }));
+                          }}
+                          className={`fl-btn !px-2.5 !py-1 !text-[11px] ${
+                            isAdded ? "" : "fl-btn-primary"
+                          }`}
+                        >
+                          {isAdded ? (
+                            <>
+                              <IconCheck size={12} /> W planach
+                            </>
+                          ) : (
+                            <>
+                              <IconPlus size={12} /> Do planów
+                            </>
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadRadarIcs(ev);
+                          toast.success("Pobrano plik kalendarza (.ics)!");
+                        }}
+                        className="fl-btn !px-2 !py-1 !text-[11px]"
+                      >
+                        <IconDownload size={12} /> .ics
+                      </button>
+                      {links.map((l) => (
+                        <a
+                          key={l.id}
+                          href={l.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="fl-btn !px-2 !py-1 !text-[10px]"
+                        >
+                          {l.label} <IconExternalLink size={10} />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Szuflada Vaul: Szczegóły wybranego miasta z archiwum */}
       <BottomSheet
         open={!!selectedCity}
         onOpenChange={(o) => !o && setSelectedCity(null)}
