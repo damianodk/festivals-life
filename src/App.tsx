@@ -83,6 +83,7 @@ import { FestLifeLogo } from "./components/ui/FestLifeLogo";
 import { Ticket3DSheet } from "./components/Ticket3DSheet";
 import { FriendshipCardSheet } from "./components/FriendshipCardSheet";
 import { LiveCameraSheet, type LiveCameraPreset } from "./components/LiveCameraSheet";
+import { ConcertDetailSheet } from "./components/ConcertDetailSheet";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -136,6 +137,7 @@ export default function App() {
   const [crewCovers, setCrewCovers] = useState<Record<string, string>>(() => { try { return JSON.parse(localStorage.getItem("festivals_life_crew_covers_v1") || "{}"); } catch { return {}; } });
   const [mapAudience, setMapAudience] = useState<MapAudienceMode>("me");
   const [ticketConcert, setTicketConcert] = useState<Concert | null>(null);
+  const [detailConcert, setDetailConcert] = useState<Concert | null>(null);
   const [friendshipUsername, setFriendshipUsername] = useState<string | null>(null);
   const [liveCameraOpen, setLiveCameraOpen] = useState(false);
   const [liveCameraPreset, setLiveCameraPreset] = useState<LiveCameraPreset | null>(null);
@@ -1261,26 +1263,8 @@ export default function App() {
             className="flex min-w-0 items-center gap-3 text-left"
             title="Wróć na Start i wyczyść filtry"
           >
-            <FestLifeLogo size={38} />
-            <div className="min-w-0">
-              <h1 className="whitespace-nowrap font-display text-[15px] font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
-              <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
-                <span
-                  className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${
-                    storageMode === "offline" ? "bg-amber-400" : "bg-emerald-400"
-                  }`}
-                />
-                <span className="truncate">
-                  {isPublicView
-                    ? `@${publicProfile.username}`
-                    : publicProfile.username
-                    ? `@${publicProfile.username}`
-                    : storageMode === "supabase"
-                    ? currentUser?.email
-                    : "Tryb lokalny"}
-                </span>
-              </div>
-            </div>
+            <FestLifeLogo size={36} />
+            <h1 className="whitespace-nowrap font-display text-[15px] font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
           </button>
 
           {/* Desktop Center Nav Pill */}
@@ -1397,12 +1381,21 @@ export default function App() {
                     </DropdownMenu.Item>
                   )}
 
-                  <DropdownMenu.Item
+                                    <DropdownMenu.Item
                     onSelect={() => setWrappedOpen(true)}
                     className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
                   >
                     <IconSparkles size={15} stroke={1.75} /> Wrapped Studio 9:16
                   </DropdownMenu.Item>
+
+                  {!isPublicView && (
+                    <DropdownMenu.Item
+                      onSelect={() => openLiveCamera()}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium outline-none hover:bg-[var(--surface-2)]"
+                    >
+                      <IconCamera size={15} stroke={1.75} /> Aparat Live (pod sceną)
+                    </DropdownMenu.Item>
+                  )}
 
                   <DropdownMenu.Item
                     onSelect={openStreamingPlaylist}
@@ -1659,7 +1652,7 @@ export default function App() {
             )}
 
             {activeTab === "events" && (
-              <EventsView crewCovers={crewCovers} onOpenTicket={setTicketConcert} onOpenLiveCamera={openLiveCamera}
+              <EventsView crewCovers={crewCovers} onOpenTicket={setTicketConcert} onOpenLiveCamera={openLiveCamera} onOpenConcertDetail={setDetailConcert}
                 allConcerts={allConcerts}
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
@@ -1734,6 +1727,7 @@ export default function App() {
                 onFollow={followUser}
                 onUnfollow={unfollowUser}
                 onOpenConcertMatch={openConcertMatchByUsername}
+                onOpenFriendshipCard={setFriendshipUsername}
                 onOpenSettings={() => switchTab("me")}
               />
             )}
@@ -1966,7 +1960,33 @@ export default function App() {
         onSetTheme={applyTheme}
       />
 
-      <LiveCameraSheet open={liveCameraOpen} onOpenChange={setLiveCameraOpen} allConcerts={allConcerts} preset={liveCameraPreset} isCloud={storageMode === "supabase"} defaultVisibility={defaultVisibility} onSaveToGallery={async (eventKey, file, visibility) => { const u = await uploadMediaFile(file, "events"); const prevMeta = eventsMeta[eventKey] || { poster: "", photos: [] }; const nextPhoto = { url: u.url, path: u.path, media_type: "image", visibility, uploaded_at: new Date().toISOString() } as any; const nextPhotos = [nextPhoto, ...(prevMeta.photos || [])]; const nextAll = { ...eventsMeta, [eventKey]: { ...prevMeta, photos: nextPhotos } }; setEventsMeta(nextAll); const sb = getSupabase(); if (storageMode === "supabase" && sb && currentUser) { await sb.from("events_meta").upsert({ user_id: currentUser.id, event_key: eventKey, poster: prevMeta.poster || "", photos: nextPhotos, updated_at: new Date().toISOString() }, { onConflict: "user_id,event_key" }); } }} />
+            <ConcertDetailSheet
+        open={!!detailConcert}
+        onOpenChange={(o) => !o && setDetailConcert(null)}
+        concert={detailConcert}
+        artistsMetaCache={artistsMetaCache}
+        isPublicView={isPublicView}
+        onEdit={(c) => {
+          setEditingConcert(c);
+          setAddSubTab("concert");
+          switchTab("add");
+        }}
+        onOpenTicket={setTicketConcert}
+        onOpenLiveCamera={openLiveCamera}
+        onDelete={deleteConcert}
+      />
+
+      <LiveCameraSheet
+        open={liveCameraOpen}
+        onOpenChange={setLiveCameraOpen}
+        allConcerts={allConcerts}
+        preset={liveCameraPreset}
+        isCloud={storageMode === "supabase"}
+        defaultVisibility={defaultVisibility}
+        onSaveToGallery={async (eventKey, file, visibility) => {
+          await handleUploadEventPhotos(eventKey, [file], visibility);
+        }}
+      />
       <Ticket3DSheet open={!!ticketConcert} onOpenChange={(o) => !o && setTicketConcert(null)} concert={ticketConcert} allConcerts={allConcerts} eventsMeta={eventsMeta} artistsMetaCache={artistsMetaCache} isCloud={storageMode === "supabase"} />
       <FriendshipCardSheet open={!!friendshipUsername} onOpenChange={(o) => !o && setFriendshipUsername(null)} friendUsername={friendshipUsername} settings={settings} cityCoords={cityCoords} />
       <WrappedStudioSheet

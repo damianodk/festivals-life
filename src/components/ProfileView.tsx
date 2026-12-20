@@ -39,7 +39,6 @@ import type { VisibilityLevel } from "../lib/socialPhase3";
 import { VisibilityPicker } from "./ui/VisibilityPicker";
 import { ComboSelect } from "./ui/ComboSelect";
 import { GlassSwitch } from "./ui/LiquidGlass";
-import { DynamicIslandAvatar } from "./ui/DynamicIslandAvatar";
 import { PassportCard } from "./PassportCard";
 import { VenuePassport } from "./VenuePassport";
 import { FinanceTab } from "./FinanceTab";
@@ -215,32 +214,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* 1. Karta profilu: wyśrodkowany awatar przechodzący przez Dynamic Island + liczby KPI w 1 linii */}
       <section className="fl-surface otera-hero rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-6 sm:p-6">
         <div className="flex flex-col items-center text-center">
-          <DynamicIslandAvatar
-            src={avatarUrl}
-            initials={initials}
-            alt="Twój awatar"
-            avatarSize={88}
-            startOffsetY={118}
-            scrollDistance={135}
-            onPress={() => onUploadAvatar && avatarInputRef.current?.click()}
-            badge={
-              onUploadAvatar ? (
-                <button
-                  type="button"
-                  disabled={uploadingAvatar}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    avatarInputRef.current?.click();
-                  }}
-                  title="Zmień awatar"
-                  aria-label="Zmień awatar"
-                  className="grid h-8 w-8 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-md hover:opacity-90"
-                >
-                  <IconCamera size={15} stroke={2} />
-                </button>
-              ) : undefined
-            }
-          />
+                    <div className="relative mx-auto h-[88px] w-[88px] shrink-0">
+            <button
+              type="button"
+              onClick={() => onUploadAvatar && avatarInputRef.current?.click()}
+              className="h-full w-full overflow-hidden rounded-full border-2 border-[var(--border-strong)] bg-[var(--surface-2)] shadow-md"
+              aria-label="Twój awatar"
+            >
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="Twój awatar" className="h-full w-full object-cover" />
+              ) : (
+                <div className="grid h-full w-full place-items-center font-display text-2xl font-extrabold">
+                  {initials}
+                </div>
+              )}
+            </button>
+            {onUploadAvatar && (
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                title="Zmień awatar"
+                aria-label="Zmień awatar"
+                className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--accent)] text-[var(--accent-ink,#fff)] shadow-md hover:opacity-90"
+              >
+                <IconCamera size={15} stroke={2} />
+              </button>
+            )}
+          </div>
+
 
           <h2 className="mt-3.5 max-w-full truncate font-display text-xl font-extrabold sm:text-2xl">
             {publicProfile.display_name ||

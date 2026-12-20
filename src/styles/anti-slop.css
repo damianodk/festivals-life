@@ -245,3 +245,10 @@ svg *:focus {
   color: var(--text) !important;
   font-weight: 600 !important;
 }
+/* vis-badge-nowrap: badge widoczności (Publiczny / Tylko znajomi / Prywatny) zawsze w 1 linii */
+[title*="Publiczny"],
+[title*="Tylko znajomi"],
+[title*="Prywatny"] {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}

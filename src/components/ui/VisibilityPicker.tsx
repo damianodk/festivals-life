@@ -62,7 +62,7 @@ export const VisibilityBadge: React.FC<{
       <IconWorld size={size === "xs" ? 11 : 12} stroke={1.9} />
     );
 
-  const cls = `inline-flex items-center gap-1 rounded-full border font-semibold transition-colors ${
+  const cls = `inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border font-semibold transition-colors ${
     size === "xs" ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
   } ${
     value === "private"

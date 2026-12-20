@@ -104,6 +104,7 @@ interface EventsViewProps {
   ) => Promise<void>;
   onEditConcert: (c: Concert) => void;
   onOpenTicket?: (c: Concert) => void;
+  onOpenConcertDetail?: (c: Concert) => void;
   onOpenLiveCamera?: (preset?: { eventKey?: string; artysta?: string; event?: string; miejsce?: string; miasto?: string; data?: string; rok?: number | null }) => void;
   onDeleteConcert: (id: number) => Promise<void>;
   onFilterByCrew: (crew: string) => void;
@@ -136,6 +137,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onBulkUpdateEvent,
   onEditConcert,
   onOpenTicket,
+  onOpenConcertDetail,
   onOpenLiveCamera,
   onDeleteConcert,
   onFilterByCrew,
@@ -615,9 +617,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 </button>
               ))}
             </div>
-            <span className="hidden text-xs text-[var(--text-muted)] sm:inline">
-              Kliknij kartę, aby otworzyć szczegóły, wspólną galerię i edycję
-            </span>
+            {!isPublicView && onOpenLiveCamera && (
+              <button
+                type="button"
+                onClick={() => onOpenLiveCamera()}
+                className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-xs"
+              >
+                <IconCamera size={14} /> Aparat Live
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
@@ -905,12 +913,16 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 return (
                   <div
                     key={c.id}
-                    className="fl-surface flex flex-col justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+                    onClick={() => onOpenConcertDetail?.(c)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => e.key === "Enter" && onOpenConcertDetail?.(c)}
+                    className="fl-surface group flex cursor-pointer flex-col justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5 transition-colors hover:border-[var(--border-strong)]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <h4 className="truncate font-display text-sm font-extrabold">
+                          <h4 className="truncate font-display text-sm font-extrabold group-hover:text-[var(--accent)]">
                             {c.artysta}
                           </h4>
                           {Number(c.ocena) > 0 && (
@@ -928,9 +940,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       <button
                         type="button"
                         disabled={!onSaveConcert || savingKindId === c.id}
-                        onClick={() => handleToggleRowKind(c)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleRowKind(c);
+                        }}
                         title="Kliknij, aby przełączyć Solowy / Festiwal"
-                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                        className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors ${
                           isFest
                             ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
                             : "border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
@@ -962,8 +977,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <VisibilityBadge size="xs" value={vis} />
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                        <span className="shrink-0 whitespace-nowrap">
+                          <VisibilityBadge size="xs" value={vis} />
+                        </span>
                         {c.z_kim && (
                           <span className="truncate text-[11px] text-[var(--text-muted)]">
                             z {c.z_kim}
@@ -972,17 +989,34 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
+                        {onOpenTicket && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenTicket(c);
+                            }}
+                            className="fl-btn !px-2 !py-1 !text-[10px]"
+                            title="Bilet 3D"
+                          >
+                            <IconTicket size={12} /> 3D
+                          </button>
+                        )}
                         <a
                           href={setlistSearchUrl(c)}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
                           className="fl-btn !px-2 !py-1 !text-[10px]"
                         >
                           Setlist <IconExternalLink size={11} />
                         </a>
                         <button
                           type="button"
-                          onClick={() => onEditConcert(c)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditConcert(c);
+                          }}
                           className="fl-btn !p-1.5"
                           title="Edytuj koncert"
                         >
@@ -990,7 +1024,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteConcert(c.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteConcert(c.id);
+                          }}
                           className="fl-btn fl-btn-danger !p-1.5"
                           title="Usuń koncert"
                         >
@@ -1281,6 +1318,26 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   >
                     <IconVideo size={14} /> + Zdjęcia / Filmy
                   </button>
+                  {onOpenLiveCamera && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenedEventKey(null);
+                        onOpenLiveCamera({
+                          eventKey: openedGroup.key,
+                          artysta: openedGroup.artists[0] || "",
+                          event: openedGroup.event,
+                          miejsce: openedGroup.miejsce,
+                          miasto: openedGroup.miasto,
+                          data: openedGroup.data,
+                          rok: openedGroup.rok,
+                        });
+                      }}
+                      className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-xs"
+                    >
+                      <IconCamera size={14} /> <span>Aparat Live</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1654,7 +1711,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   .map((c) => (
                     <div
                       key={c.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs"
+                      onClick={() => {
+                        setOpenedEventKey(null);
+                        onOpenConcertDetail?.(c);
+                      }}
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs transition-colors hover:border-[var(--border-strong)]"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 font-semibold">
@@ -1677,10 +1738,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
+                        {onOpenTicket && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenedEventKey(null);
+                              onOpenTicket(c);
+                            }}
+                            className="fl-btn !px-2 !py-1 !text-[10px]"
+                            title="Bilet 3D"
+                          >
+                            <IconTicket size={12} /> 3D
+                          </button>
+                        )}
                         <a
                           href={setlistSearchUrl(c)}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
                           className="fl-btn !px-2 !py-1 !text-[10px]"
                         >
                           Setlist
@@ -1689,7 +1765,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setOpenedEventKey(null);
                                 onEditConcert(c);
                               }}
@@ -1700,7 +1777,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDeleteConcert(c.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteConcert(c.id);
+                              }}
                               className="fl-btn fl-btn-danger !p-1.5"
                               title="Usuń koncert"
                             >
