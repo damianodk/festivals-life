@@ -18,6 +18,7 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconCamera,
   IconSparkles,
   IconTicket,
   IconUpload,
@@ -81,6 +82,7 @@ import { LoadingScreen } from "./components/ui/LoadingScreen";
 import { FestLifeLogo } from "./components/ui/FestLifeLogo";
 import { Ticket3DSheet } from "./components/Ticket3DSheet";
 import { FriendshipCardSheet } from "./components/FriendshipCardSheet";
+import { LiveCameraSheet, type LiveCameraPreset } from "./components/LiveCameraSheet";
 
 const STORAGE_KEY = "festivals_life_concerts_v6";
 const UPCOMING_KEY = "festivals_life_upcoming_v6";
@@ -135,6 +137,9 @@ export default function App() {
   const [mapAudience, setMapAudience] = useState<MapAudienceMode>("me");
   const [ticketConcert, setTicketConcert] = useState<Concert | null>(null);
   const [friendshipUsername, setFriendshipUsername] = useState<string | null>(null);
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const [liveCameraPreset, setLiveCameraPreset] = useState<LiveCameraPreset | null>(null);
+  const openLiveCamera = (preset?: LiveCameraPreset) => { setLiveCameraPreset(preset || null); setLiveCameraOpen(true); };
   const [travelMeta, setTravelMeta] = useState<Record<string, TravelInfo>>(() => {
     try { return JSON.parse(localStorage.getItem(TRAVEL_KEY) || "{}"); } catch { return {}; }
   });
@@ -1654,7 +1659,7 @@ export default function App() {
             )}
 
             {activeTab === "events" && (
-              <EventsView crewCovers={crewCovers} onOpenTicket={setTicketConcert}
+              <EventsView crewCovers={crewCovers} onOpenTicket={setTicketConcert} onOpenLiveCamera={openLiveCamera}
                 allConcerts={allConcerts}
                 filteredConcerts={filteredConcerts}
                 eventsMeta={eventsMeta}
@@ -1961,6 +1966,7 @@ export default function App() {
         onSetTheme={applyTheme}
       />
 
+      <LiveCameraSheet open={liveCameraOpen} onOpenChange={setLiveCameraOpen} allConcerts={allConcerts} preset={liveCameraPreset} isCloud={storageMode === "supabase"} defaultVisibility={defaultVisibility} onSaveToGallery={async (eventKey, file, visibility) => { const u = await uploadMediaFile(file, "events"); const prevMeta = eventsMeta[eventKey] || { poster: "", photos: [] }; const nextPhoto = { url: u.url, path: u.path, media_type: "image", visibility, uploaded_at: new Date().toISOString() } as any; const nextPhotos = [nextPhoto, ...(prevMeta.photos || [])]; const nextAll = { ...eventsMeta, [eventKey]: { ...prevMeta, photos: nextPhotos } }; setEventsMeta(nextAll); const sb = getSupabase(); if (storageMode === "supabase" && sb && currentUser) { await sb.from("events_meta").upsert({ user_id: currentUser.id, event_key: eventKey, poster: prevMeta.poster || "", photos: nextPhotos, updated_at: new Date().toISOString() }, { onConflict: "user_id,event_key" }); } }} />
       <Ticket3DSheet open={!!ticketConcert} onOpenChange={(o) => !o && setTicketConcert(null)} concert={ticketConcert} allConcerts={allConcerts} eventsMeta={eventsMeta} artistsMetaCache={artistsMetaCache} isCloud={storageMode === "supabase"} />
       <FriendshipCardSheet open={!!friendshipUsername} onOpenChange={(o) => !o && setFriendshipUsername(null)} friendUsername={friendshipUsername} settings={settings} cityCoords={cityCoords} />
       <WrappedStudioSheet

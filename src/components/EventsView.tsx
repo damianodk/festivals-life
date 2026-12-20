@@ -104,6 +104,7 @@ interface EventsViewProps {
   ) => Promise<void>;
   onEditConcert: (c: Concert) => void;
   onOpenTicket?: (c: Concert) => void;
+  onOpenLiveCamera?: (preset?: { eventKey?: string; artysta?: string; event?: string; miejsce?: string; miasto?: string; data?: string; rok?: number | null }) => void;
   onDeleteConcert: (id: number) => Promise<void>;
   onFilterByCrew: (crew: string) => void;
   onAddClashSlot?: (slot: ClashSlot) => void;
@@ -135,6 +136,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onBulkUpdateEvent,
   onEditConcert,
   onOpenTicket,
+  onOpenLiveCamera,
   onDeleteConcert,
   onFilterByCrew,
 }) => {
