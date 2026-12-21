@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   IconArrowUpRight,
   IconAward,
+  IconCalendarEvent,
+  IconCamera,
   IconCheck,
   IconClock,
   IconCrown,
@@ -14,20 +16,23 @@ import {
   IconMapPin,
   IconMessageCircle,
   IconMusic,
+  IconPhoto,
   IconPlayerPlay,
   IconRefresh,
   IconSearch,
   IconSend,
   IconSettings,
   IconStarFilled,
+  IconTicket,
   IconTrash,
   IconTrophy,
   IconUserCheck,
   IconUserMinus,
   IconUserPlus,
   IconUsers,
+  IconVideo,
 } from "@tabler/icons-react";
-import type { ArtistMeta, Concert, PublicProfileSummary } from "../types";
+import type { ArtistMeta, Concert, EventMeta, PublicProfileSummary } from "../types";
 import { getSupabase, resolveSignedUrl } from "../lib/supabase";
 import {
   type ExtendedMediaItem,
@@ -50,11 +55,27 @@ interface FriendsViewProps {
   allConcerts: Concert[];
   followingList: PublicProfileSummary[];
   artistsMetaCache?: Record<string, ArtistMeta>;
+  eventsMeta?: Record<string, EventMeta>;
+  defaultVisibility?: VisibilityLevel;
   onSearchProfiles: (q: string) => Promise<PublicProfileSummary[]>;
   onFollow: (targetId: string) => Promise<void>;
   onUnfollow: (targetId: string) => Promise<void>;
   onOpenConcertMatch: (username: string) => Promise<void>;
   onOpenFriendshipCard?: (username: string) => void;
+  onUploadEventPhotos?: (
+    eventKey: string,
+    files: File[],
+    visibility?: VisibilityLevel
+  ) => Promise<void>;
+  onOpenLiveCamera?: (preset?: {
+    eventKey?: string;
+    artysta?: string;
+    event?: string;
+    miejsce?: string;
+    miasto?: string;
+    data?: string;
+    rok?: number | null;
+  }) => void;
   onOpenSettings: () => void;
 }
 
@@ -137,6 +158,36 @@ interface LoadedFriendProfile {
   sharedMedia: FriendSharedMedia[];
 }
 
+interface EventGalleryPhoto {
+  url: string;
+  path?: string;
+  media_type?: "image" | "video";
+  ownerLabel: string;
+  isMine?: boolean;
+}
+
+interface OpenedFriendEvent {
+  eventKey: string;
+  eventName: string;
+  rok: number | null;
+  data: string;
+  miasto: string;
+  kraj: string;
+  miejsce: string;
+  ownerUserId: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  ownerAvatarUrl?: string;
+  isMe: boolean;
+  isUpcoming?: boolean;
+  primaryConcertId?: number;
+  primaryArtist: string;
+  primaryJoinStatus?: JoinStatus;
+  posterUrl: string;
+  concerts: FriendConcertItem[];
+  remoteMedia: EventGalleryPhoto[];
+}
+
 interface JoinDialogTarget {
   concertId: number;
   artysta: string;
@@ -182,13 +233,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   currentUserId,
   currentUsername,
   currentDisplayName,
+  allConcerts,
   followingList,
   artistsMetaCache = {},
+  eventsMeta = {},
+  defaultVisibility = "friends",
   onSearchProfiles,
   onFollow,
   onUnfollow,
   onOpenConcertMatch,
   onOpenFriendshipCard,
+  onUploadEventPhotos,
+  onOpenLiveCamera,
   onOpenSettings,
 }) => {
   const [subTab, setSubTab] = useState<"feed" | "profiles" | "leaderboard">("feed");
@@ -212,6 +268,16 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [profileTab, setProfileTab] = useState<ProfileDrawerTab>("overview");
   const [profileConcertQuery, setProfileConcertQuery] = useState("");
+
+  // Pełny podgląd wydarzenia znajomego + galeria + dodawanie zdjęć
+  const [openedEvent, setOpenedEvent] = useState<OpenedFriendEvent | null>(null);
+  const [eventLoading, setEventLoading] = useState(false);
+  const [eventUploadVis, setEventUploadVis] = useState<VisibilityLevel>(
+    defaultVisibility === "private" ? "friends" : defaultVisibility
+  );
+  const [uploadingEventMedia, setUploadingEventMedia] = useState(false);
+  const friendEventMediaInputRef = useRef<HTMLInputElement | null>(null);
+
   const [mediaLightbox, setMediaLightbox] = useState<{
     url: string;
     title: string;
@@ -271,6 +337,192 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     window.dispatchEvent(new Event("festlife:follows-updated"));
   };
 
+  // Otwieranie pełnej strony wydarzenia znajomego (lub własnego z tablicy) wraz ze zdjęciami
+  const openFriendEventDetail = useCallback(
+    async (params: {
+      ownerUserId: string;
+      ownerUsername: string;
+      ownerDisplayName: string;
+      ownerAvatarUrl?: string;
+      isMe: boolean;
+      eventName: string;
+      rok: number | null;
+      data?: string | null;
+      miasto?: string;
+      kraj?: string;
+      miejsce?: string;
+      artist: string;
+      concertId?: number;
+      joinStatus?: JoinStatus;
+      isUpcoming?: boolean;
+    }) => {
+      const cleanEvent = (params.eventName || "").trim() || "Koncert";
+      const yr = params.rok || (params.data ? parseInt(params.data.slice(0, 4), 10) || null : null);
+      const eventKey = `${cleanEvent}|${yr || "?"}`;
+
+      setOpenedEvent({
+        eventKey,
+        eventName: cleanEvent === "Koncert" ? params.artist || "Koncert" : cleanEvent,
+        rok: yr,
+        data: params.data || "",
+        miasto: params.miasto || "",
+        kraj: params.kraj || "",
+        miejsce: params.miejsce || "",
+        ownerUserId: params.ownerUserId,
+        ownerUsername: params.ownerUsername,
+        ownerDisplayName: params.ownerDisplayName || (params.ownerUsername ? `@${params.ownerUsername}` : "Użytkownik"),
+        ownerAvatarUrl: params.ownerAvatarUrl,
+        isMe: params.isMe,
+        isUpcoming: params.isUpcoming,
+        primaryConcertId: params.concertId,
+        primaryArtist: params.artist,
+        primaryJoinStatus: params.joinStatus,
+        posterUrl: "",
+        concerts: [],
+        remoteMedia: [],
+      });
+      setEventLoading(true);
+
+      try {
+        let matchedConcerts: FriendConcertItem[] = [];
+        let posterUrl = "";
+        const remoteMedia: EventGalleryPhoto[] = [];
+
+        const sb = getSupabase();
+
+        if (params.isMe) {
+          matchedConcerts = allConcerts.filter((c) => {
+            const k = `${(c.event || "").trim() || "Koncert"}|${c.rok || "?"}`;
+            if (cleanEvent !== "Koncert") return k.toLowerCase() === eventKey.toLowerCase();
+            return c.id === params.concertId;
+          });
+          const myMeta = eventsMeta[eventKey];
+          if (myMeta?.poster) posterUrl = myMeta.poster;
+        } else if (sb && params.ownerUsername) {
+          const { data } = await sb.rpc("get_public_profile", {
+            p_username: params.ownerUsername,
+          });
+          if (data) {
+            const friendConcerts = (data.concerts || []) as FriendConcertItem[];
+            matchedConcerts = friendConcerts.filter((c) => {
+              const k = `${(c.event || "").trim() || "Koncert"}|${c.rok || "?"}`;
+              if (cleanEvent !== "Koncert") return k.toLowerCase() === eventKey.toLowerCase();
+              return (
+                c.id === params.concertId ||
+                ((c.artysta || "").toLowerCase() === (params.artist || "").toLowerCase() &&
+                  (c.rok || null) === yr)
+              );
+            });
+
+            const rawMediaList = Array.isArray(data.events_media) ? data.events_media : [];
+            const em = rawMediaList.find(
+              (row: any) => String(row.event_key || "").toLowerCase() === eventKey.toLowerCase()
+            );
+            if (em) {
+              if (em.poster_path) {
+                posterUrl = await resolveSignedUrl("event-media", em.poster_path);
+              }
+              const photos = Array.isArray(em.photos) ? em.photos : [];
+              for (const ph of photos) {
+                let url = ph.url || "";
+                if (!url && ph.path) {
+                  url = await resolveSignedUrl("event-media", ph.path);
+                }
+                if (url) {
+                  remoteMedia.push({
+                    url,
+                    path: ph.path,
+                    media_type: isVideoMedia(ph) ? "video" : "image",
+                    ownerLabel: params.ownerUsername
+                      ? `@${params.ownerUsername}`
+                      : params.ownerDisplayName,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        // Dołącz zdjęcia ze wspólnej galerii (potwierdzeni znajomi z tego wydarzenia)
+        if (sb) {
+          const { data: sharedRows } = await sb.rpc("get_shared_event_media", {
+            p_event_key: eventKey,
+          });
+          if (Array.isArray(sharedRows)) {
+            for (const row of sharedRows) {
+              let url = row.url || "";
+              if (!url && row.path) {
+                url = await resolveSignedUrl("event-media", row.path);
+              }
+              if (url) {
+                remoteMedia.push({
+                  url,
+                  path: row.path,
+                  media_type: isVideoMedia(row) ? "video" : "image",
+                  ownerLabel: row.username ? `@${row.username}` : row.display_name || "Znajomy",
+                  isMine: row.user_id === currentUserId,
+                });
+              }
+            }
+          }
+        }
+
+        const firstSample = matchedConcerts[0];
+        setOpenedEvent((prev) =>
+          prev && prev.eventKey === eventKey
+            ? {
+                ...prev,
+                data: prev.data || firstSample?.data || "",
+                miasto: prev.miasto || firstSample?.miasto || "",
+                kraj: prev.kraj || firstSample?.kraj || "",
+                miejsce: prev.miejsce || firstSample?.miejsce || "",
+                posterUrl,
+                concerts: matchedConcerts,
+                remoteMedia,
+              }
+            : prev
+        );
+      } finally {
+        setEventLoading(false);
+      }
+    },
+    [allConcerts, currentUserId, eventsMeta]
+  );
+
+  // Połączona galeria otwartego wydarzenia (zdjęcia znajomego + wspólne + moje świeżo dodane)
+  const openedEventGallery = useMemo<EventGalleryPhoto[]>(() => {
+    if (!openedEvent) return [];
+    const seen = new Set<string>();
+    const combined: EventGalleryPhoto[] = [];
+
+    const addUnique = (item: EventGalleryPhoto) => {
+      const key = item.path || item.url;
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      combined.push(item);
+    };
+
+    // Najpierw moje zdjęcia z tego eventKey (żeby nowo dodane od razu były widoczne)
+    const myLocalMeta = eventsMeta[openedEvent.eventKey];
+    const myPhotos = (myLocalMeta?.photos || []) as ExtendedMediaItem[];
+    for (const ph of myPhotos) {
+      if (!ph.url) continue;
+      addUnique({
+        url: ph.url,
+        path: ph.path,
+        media_type: isVideoMedia(ph) ? "video" : "image",
+        ownerLabel: "Ty",
+        isMine: true,
+      });
+    }
+
+    for (const rm of openedEvent.remoteMedia) {
+      addUnique(rm);
+    }
+
+    return combined;
+  }, [openedEvent, eventsMeta]);
+
   const handleSubmitJoinRequest = async () => {
     if (!joinTarget) return;
     setSendingJoin(true);
@@ -289,6 +541,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         prev
           ? {
               ...prev,
+              concerts: prev.concerts.map((c) =>
+                c.id === joinTarget.concertId ? { ...c, my_join_status: "pending" } : c
+              ),
+            }
+          : null
+      );
+      setOpenedEvent((prev) =>
+        prev
+          ? {
+              ...prev,
+              primaryJoinStatus:
+                prev.primaryConcertId === joinTarget.concertId ? "pending" : prev.primaryJoinStatus,
               concerts: prev.concerts.map((c) =>
                 c.id === joinTarget.concertId ? { ...c, my_join_status: "pending" } : c
               ),
@@ -525,14 +789,14 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
   ) => {
     if (status === "accepted") {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-500">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-500">
           <IconCheck size={12} /> Byliście razem
         </span>
       );
     }
     if (status === "pending") {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
           <IconClock size={12} /> Prośba wysłana
         </span>
       );
@@ -540,12 +804,13 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
     return (
       <button
         type="button"
-        onClick={() => {
+        onClick={(e) => {
+          e.stopPropagation();
           setJoinWithOwner(true);
           setJoinVisibility("public");
           setJoinTarget({ concertId, artysta, event, ownerLabel });
         }}
-        className="fl-btn !px-2.5 !py-1 !text-[11px]"
+        className="fl-btn shrink-0 !px-2.5 !py-1 !text-[11px]"
         title="Poproś o dodanie tego koncertu do swojego profilu"
       >
         <IconUserPlus size={12} /> Też byłem
@@ -567,6 +832,25 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
 
   return (
     <div className="space-y-4 pb-8">
+      <input
+        ref={friendEventMediaInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = "";
+          if (!files.length || !openedEvent || !onUploadEventPhotos) return;
+          setUploadingEventMedia(true);
+          try {
+            await onUploadEventPhotos(openedEvent.eventKey, files, eventUploadVis);
+          } finally {
+            setUploadingEventMedia(false);
+          }
+        }}
+      />
+
       {/* Górny pasek sekcji Explore */}
       <Glass variant="regular" className="flex flex-wrap items-center justify-between gap-3 rounded-3xl px-4 py-3.5">
         <div className="min-w-0">
@@ -614,7 +898,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       </div>
 
       {/* =================================================================== */}
-      {/* 1. TABLICA W STYLU EXPLORE (duża karta wizualna + serce/komentarze) */}
+      {/* 1. TABLICA W STYLU EXPLORE (kliknięcie karty otwiera cały event!)    */}
       {/* =================================================================== */}
       {subTab === "feed" && (
         <div className="mx-auto max-w-xl space-y-5">
@@ -658,7 +942,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
               const commentsExpanded = !!openComments[cardKey];
               const vis = normalizeVisibility(item.visibility);
 
-              // Liczba wszystkich polubień (główne serce + wcześniejsze reakcje)
               const heartEntry = (item.reactions || []).find((r) => r.reaction === "heart");
               const totalLikes = (item.reactions || []).reduce((acc, r) => acc + r.count, 0);
               const likedByMe = !!heartEntry?.reacted_by_me;
@@ -677,12 +960,30 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     item.gatunek ? ` · ${item.gatunek}` : ""
                   }.`;
 
+              const openThisEvent = () =>
+                openFriendEventDetail({
+                  ownerUserId: item.user_id,
+                  ownerUsername: item.username,
+                  ownerDisplayName: item.display_name,
+                  ownerAvatarUrl: item.avatar_url,
+                  isMe: Boolean(item.is_me),
+                  eventName: item.event,
+                  rok: item.rok,
+                  data: item.data,
+                  miasto: item.miasto,
+                  kraj: item.kraj,
+                  artist: item.artysta,
+                  concertId: item.entry_type === "concert" ? item.item_id : undefined,
+                  joinStatus: item.my_join_status,
+                  isUpcoming,
+                });
+
               return (
                 <article
                   key={cardKey}
                   className="space-y-3 border-b border-[var(--border)] pb-5 last:border-b-0"
                 >
-                  {/* Wiersz autora (Avatar + Imię + Czas + ... ) */}
+                  {/* Wiersz autora */}
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <button
                       type="button"
@@ -735,17 +1036,18 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Krótki opis nad kartą */}
+                  {/* Opis */}
                   <p className="px-0.5 text-[13.5px] leading-relaxed text-[var(--text)]/90">
                     {captionText}
                   </p>
 
-                  {/* DUŻA KARTA WIZUALNA (z nakładką metryk po lewej jak w Explore) */}
+                  {/* DUŻA KARTA WIZUALNA — kliknięcie otwiera pełny podgląd wydarzenia + galerię */}
                   <div
-                    onClick={() => !item.is_me && item.username && openFriendDrawer(item.username)}
-                    className={`relative aspect-[4/3] w-full overflow-hidden rounded-[28px] border border-[var(--lg-border,var(--border))] bg-[#121318] shadow-lg sm:aspect-[16/11] ${
-                      !item.is_me && item.username ? "cursor-pointer" : ""
-                    }`}
+                    onClick={openThisEvent}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => e.key === "Enter" && openThisEvent()}
+                    className="relative aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-[28px] border border-[var(--lg-border,var(--border))] bg-[#121318] shadow-lg sm:aspect-[16/11]"
                   >
                     {coverImg ? (
                       <>
@@ -771,12 +1073,15 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                       </div>
                     )}
 
-                    {/* Nakładka metryk po lewej stronie karty */}
                     <div className="relative z-10 flex h-full flex-col justify-between p-5 sm:p-6">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/40 px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-white/90 backdrop-blur-md">
                           {isUpcoming ? "W planach" : "Live"}
                           {item.rok ? ` • ${item.rok}` : ""}
+                        </span>
+
+                        <span className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-black/45 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md">
+                          <IconPhoto size={12} /> Zobacz event
                         </span>
                       </div>
 
@@ -808,7 +1113,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         )}
                       </div>
 
-                      {/* Dolny lewy emblemat oceny / statusu (jak medal w Explore) */}
                       <div className="flex items-end justify-between gap-2">
                         {item.ocena > 0 ? (
                           <div className="inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-white/15 px-3.5 py-2 text-white shadow-lg backdrop-blur-md">
@@ -833,10 +1137,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* MINIMALISTYCZNY PASEK INTERAKCJI POD KARTĄ (Serce · Komentarze · Też byłem) */}
+                  {/* Pasek interakcji pod kartą */}
                   <div className="flex items-center justify-between gap-3 px-1 pt-0.5">
-                    <div className="flex items-center gap-5">
-                      {/* Serce */}
+                    <div className="flex items-center gap-4 sm:gap-5">
                       <button
                         type="button"
                         onClick={() => handleToggleReaction(item, "heart")}
@@ -855,7 +1158,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         <span className="tabular-nums font-mono text-xs">{totalLikes}</span>
                       </button>
 
-                      {/* Komentarze */}
                       <button
                         type="button"
                         onClick={() =>
@@ -872,7 +1174,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                         <span className="tabular-nums font-mono text-xs">{comments.length}</span>
                       </button>
 
-                      {/* Strzałka udostępnienia / "Też byłem" */}
                       {!item.is_me && !isUpcoming && item.username ? (
                         item.my_join_status === "accepted" ? (
                           <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-emerald-500">
@@ -903,22 +1204,25 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                           </button>
                         )
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)] opacity-60">
-                          <ForwardArrowIcon />
-                          {companions.length > 0 && (
-                            <span className="tabular-nums font-mono text-xs">{companions.length}</span>
-                          )}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={openThisEvent}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+                          title="Otwórz stronę wydarzenia i galerię"
+                        >
+                          <IconTicket size={17} />
+                          <span className="font-mono text-[11px]">Event</span>
+                        </button>
                       )}
                     </div>
 
                     {!item.is_me && item.username && (
                       <button
                         type="button"
-                        onClick={() => onOpenConcertMatch(item.username)}
+                        onClick={openThisEvent}
                         className="fl-btn !px-3 !py-1 !text-[11px]"
                       >
-                        Match 1v1
+                        Otwórz event
                       </button>
                     )}
                   </div>
@@ -1244,7 +1548,308 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* SZUFLADA VAUL: ROZBUDOWANY PROFIL UŻYTKOWNIKA (STRAVA / INSTAGRAM)  */}
+      {/* SZUFLADA VAUL: PEŁNA STRONA WYDARZENIA ZNAJOMEGO + GALERIA + UPLOAD */}
+      {/* =================================================================== */}
+      <BottomSheet
+        open={!!openedEvent}
+        onOpenChange={(o) => !o && setOpenedEvent(null)}
+        title={
+          openedEvent
+            ? `${openedEvent.eventName}${openedEvent.rok ? ` (${openedEvent.rok})` : ""}`
+            : "Wydarzenie"
+        }
+        description={
+          openedEvent
+            ? `${openedEvent.miejsce ? `${openedEvent.miejsce} • ` : ""}${openedEvent.miasto || "—"}${
+                openedEvent.kraj ? `, ${openedEvent.kraj}` : ""
+              }`
+            : ""
+        }
+        maxWidthClass="max-w-2xl"
+      >
+        {openedEvent && (
+          <div className="space-y-4 pb-6">
+            {/* Baner wydarzenia z autorem i plakatem / tłem */}
+            <div className="fl-surface otera-hero flex flex-col gap-3.5 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3.5">
+                {openedEvent.posterUrl ? (
+                  <img
+                    src={openedEvent.posterUrl}
+                    alt={openedEvent.eventName}
+                    onClick={() =>
+                      setMediaLightbox({
+                        url: openedEvent.posterUrl,
+                        title: `Plakat: ${openedEvent.eventName}`,
+                        isVideo: false,
+                      })
+                    }
+                    className="h-20 w-14 shrink-0 cursor-pointer rounded-xl border border-[var(--border-strong)] object-cover shadow-sm"
+                  />
+                ) : (
+                  <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] font-display text-base font-extrabold">
+                    {openedEvent.ownerAvatarUrl ? (
+                      <img src={openedEvent.ownerAvatarUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      openedEvent.ownerDisplayName.slice(0, 2).toUpperCase()
+                    )}
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                    <span className="font-semibold text-[var(--text)]">
+                      {openedEvent.isMe ? "Twoje wydarzenie" : `Wydarzenie: ${openedEvent.ownerDisplayName}`}
+                    </span>
+                    {!openedEvent.isMe && openedEvent.ownerUsername && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const u = openedEvent.ownerUsername;
+                          setOpenedEvent(null);
+                          openFriendDrawer(u);
+                        }}
+                        className="font-mono text-[var(--accent)] hover:underline"
+                      >
+                        @{openedEvent.ownerUsername}
+                      </button>
+                    )}
+                  </div>
+
+                  <h3 className="mt-0.5 font-display text-lg font-extrabold leading-tight">
+                    {openedEvent.eventName}
+                  </h3>
+
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                    {(openedEvent.data || openedEvent.rok) && (
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <IconCalendarEvent size={13} /> {openedEvent.data || openedEvent.rok}
+                      </span>
+                    )}
+                    {(openedEvent.miejsce || openedEvent.miasto) && (
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <IconMapPin size={13} />
+                        {openedEvent.miejsce ? `${openedEvent.miejsce}, ` : ""}
+                        {openedEvent.miasto}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!openedEvent.isMe &&
+                  !openedEvent.isUpcoming &&
+                  openedEvent.primaryConcertId &&
+                  renderJoinButton(
+                    openedEvent.primaryConcertId,
+                    openedEvent.primaryArtist,
+                    openedEvent.eventName,
+                    openedEvent.ownerDisplayName,
+                    openedEvent.primaryJoinStatus
+                  )}
+
+                {!openedEvent.isMe && openedEvent.ownerUsername && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = openedEvent.ownerUsername;
+                      setOpenedEvent(null);
+                      onOpenConcertMatch(u);
+                    }}
+                    className="fl-btn !px-2.5 !py-1 !text-[11px]"
+                  >
+                    <IconTrophy size={13} /> Match 1v1
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* GALERIA ZDJĘĆ I FILMÓW + BEZPOŚREDNIE DODAWANIE ZDJĘĆ DO WYDARZENIA */}
+            <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/55 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-display text-xs font-extrabold">
+                  <IconPhoto size={15} className="text-[var(--accent)]" />
+                  <span>Galeria wydarzenia ({openedEventGallery.length})</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onUploadEventPhotos && (
+                    <button
+                      type="button"
+                      disabled={uploadingEventMedia}
+                      onClick={() => friendEventMediaInputRef.current?.click()}
+                      className="fl-btn fl-btn-primary !px-3 !py-1.5 !text-[11px]"
+                    >
+                      <IconVideo size={14} />
+                      {uploadingEventMedia ? "Wysyłanie..." : "+ Dodaj zdjęcia / filmy"}
+                    </button>
+                  )}
+                  {onOpenLiveCamera && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ev = openedEvent;
+                        setOpenedEvent(null);
+                        onOpenLiveCamera({
+                          eventKey: ev.eventKey,
+                          artysta: ev.primaryArtist,
+                          event: ev.eventName,
+                          miejsce: ev.miejsce,
+                          miasto: ev.miasto,
+                          data: ev.data,
+                          rok: ev.rok,
+                        });
+                      }}
+                      className="fl-btn !px-2.5 !py-1.5 !text-[11px]"
+                    >
+                      <IconCamera size={14} /> Aparat Live
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {onUploadEventPhotos && (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/80 p-2.5">
+                  <VisibilityPicker
+                    compact
+                    label="Widoczność dodawanych przez Ciebie zdjęć:"
+                    value={eventUploadVis}
+                    onChange={setEventUploadVis}
+                  />
+                </div>
+              )}
+
+              {eventLoading ? (
+                <div className="flex items-center justify-center gap-2 py-6 text-xs text-[var(--text-muted)]">
+                  <GlassSpinner size="sm" />
+                  <span>Ładowanie galerii i koncertów wydarzenia...</span>
+                </div>
+              ) : openedEventGallery.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {openedEventGallery.map((ph, idx) => {
+                    const isVid = ph.media_type === "video" || isVideoMedia(ph);
+                    return (
+                      <button
+                        key={`${ph.path || ph.url.slice(0, 28)}_${idx}`}
+                        type="button"
+                        onClick={() =>
+                          setMediaLightbox({
+                            url: ph.url,
+                            title: `${openedEvent.eventName} • ${ph.ownerLabel}`,
+                            isVideo: isVid,
+                          })
+                        }
+                        className="group relative aspect-square w-full overflow-hidden rounded-xl border border-[var(--border)] bg-black/40"
+                      >
+                        {isVid ? (
+                          <>
+                            <video
+                              src={ph.url}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute inset-0 grid place-items-center bg-black/30 text-white">
+                              <IconPlayerPlay size={22} />
+                            </span>
+                          </>
+                        ) : (
+                          <img
+                            src={ph.url}
+                            alt=""
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        )}
+                        <span className="absolute bottom-1 left-1 max-w-[90%] truncate rounded-full bg-black/70 px-2 py-0.5 font-mono text-[9px] font-semibold text-white backdrop-blur-sm">
+                          {ph.ownerLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="py-4 text-center text-xs text-[var(--text-muted)]">
+                  Brak jeszcze zdjęć i filmów z tego wydarzenia — dodaj pierwsze przyciskiem powyżej!
+                </p>
+              )}
+
+              {!openedEvent.isMe && (
+                <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  Dodane zdjęcia zapisują się w tym wydarzeniu. Jeśli klikniesz <strong>Też byłem</strong> (z opcją „Byliśmy razem”), Twoje zdjęcia automatycznie pojawią się także we wspólnej galerii u znajomego.
+                </p>
+              )}
+            </div>
+
+            {/* LISTA KONCERTÓW NA TYM WYDARZENIU */}
+            <div>
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-display font-bold">
+                  Koncerty na tym wydarzeniu ({openedEvent.concerts.length || 1})
+                </span>
+              </div>
+
+              {openedEvent.concerts.length > 0 ? (
+                <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                  {[...openedEvent.concerts]
+                    .sort((a, b) =>
+                      `${a.data || ""} ${a.godzina || ""}`.localeCompare(
+                        `${b.data || ""} ${b.godzina || ""}`
+                      )
+                    )
+                    .map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <IconMusic size={13} className="shrink-0 text-[var(--accent)]" />
+                            <span className="truncate">{c.artysta}</span>
+                            {Number(c.ocena) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px]">
+                                {c.ocena} <IconStarFilled size={11} className="text-amber-400" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-[var(--text-muted)]">
+                            <span className="font-mono">
+                              {c.data || c.rok}
+                              {c.godzina ? ` · ${c.godzina}` : ""}
+                            </span>
+                            {c.scena && <span>• {c.scena}</span>}
+                          </div>
+                        </div>
+
+                        {!openedEvent.isMe &&
+                          renderJoinButton(
+                            c.id,
+                            c.artysta,
+                            c.event || openedEvent.eventName,
+                            openedEvent.ownerDisplayName,
+                            c.my_join_status
+                          )}
+                      </div>
+                    ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <IconMusic size={13} className="text-[var(--accent)]" />
+                    <span>{openedEvent.primaryArtist}</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    {openedEvent.data || openedEvent.rok} • {openedEvent.miasto || "—"}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* =================================================================== */}
+      {/* SZUFLADA VAUL: ROZBUDOWANY PROFIL UŻYTKOWNIKA                        */}
       {/* =================================================================== */}
       <BottomSheet
         open={!!previewProfile}
@@ -1319,7 +1924,19 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                 >
                   <IconTrophy size={14} /> Match 1v1
                 </button>
-                {onOpenFriendshipCard && previewProfile.profile.id !== currentUserId && (<button type="button" onClick={() => { const u = previewProfile.profile.username; setPreviewProfile(null); onOpenFriendshipCard(u); }} className="fl-btn !px-3 !py-1.5 !text-xs"><IconUsers size={14} /> Karta Przyjaźni</button>)}
+                {onOpenFriendshipCard && previewProfile.profile.id !== currentUserId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = previewProfile.profile.username;
+                      setPreviewProfile(null);
+                      onOpenFriendshipCard(u);
+                    }}
+                    className="fl-btn !px-3 !py-1.5 !text-xs"
+                  >
+                    <IconUsers size={14} /> Karta Przyjaźni
+                  </button>
+                )}
 
                 <a
                   href={`${location.origin}${location.pathname}?u=${encodeURIComponent(
@@ -1343,7 +1960,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                   key={k.label}
                   className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/75 p-2.5 text-center"
                 >
-                  <div className="tabular-nums font-display text-lg font-extrabold">{k.val}</div>
+                  <div className="tabular-nums whitespace-nowrap font-display text-base font-extrabold sm:text-lg">
+                    {k.val}
+                  </div>
                   <div className="text-[10px] text-[var(--text-muted)]">{k.label}</div>
                 </div>
               ))}
@@ -1423,7 +2042,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                 <div>
                   <div className="mb-2 flex items-center justify-between">
                     <h4 className="font-display text-xs font-bold text-[var(--text-muted)]">
-                      Ostatnia aktywność
+                      Ostatnia aktywność (kliknij, aby wejść w event)
                     </h4>
                     <button
                       type="button"
@@ -1437,7 +2056,27 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                     {previewStats.sortedConcerts.slice(0, 5).map((c, idx) => (
                       <div
                         key={c.id ?? idx}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                        onClick={() => {
+                          const p = previewProfile.profile;
+                          setPreviewProfile(null);
+                          openFriendEventDetail({
+                            ownerUserId: p.id,
+                            ownerUsername: p.username,
+                            ownerDisplayName: p.display_name || `@${p.username}`,
+                            ownerAvatarUrl: p.avatar_url,
+                            isMe: p.id === currentUserId,
+                            eventName: c.event || "",
+                            rok: c.rok,
+                            data: c.data,
+                            miasto: c.miasto,
+                            kraj: c.kraj,
+                            miejsce: c.miejsce,
+                            artist: c.artysta,
+                            concertId: c.id,
+                            joinStatus: c.my_join_status,
+                          });
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs transition-colors hover:border-[var(--border-strong)]"
                       >
                         <div className="min-w-0">
                           <div className="truncate font-semibold">{c.artysta}</div>
@@ -1480,7 +2119,27 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
                   {filteredProfileConcerts.map((c, idx) => (
                     <div
                       key={c.id ?? idx}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs"
+                      onClick={() => {
+                        const p = previewProfile.profile;
+                        setPreviewProfile(null);
+                        openFriendEventDetail({
+                          ownerUserId: p.id,
+                          ownerUsername: p.username,
+                          ownerDisplayName: p.display_name || `@${p.username}`,
+                          ownerAvatarUrl: p.avatar_url,
+                          isMe: p.id === currentUserId,
+                          eventName: c.event || "",
+                          rok: c.rok,
+                          data: c.data,
+                          miasto: c.miasto,
+                          kraj: c.kraj,
+                          miejsce: c.miejsce,
+                          artist: c.artysta,
+                          concertId: c.id,
+                          joinStatus: c.my_join_status,
+                        });
+                      }}
+                      className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs transition-colors hover:border-[var(--border-strong)]"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 font-semibold">
@@ -1566,7 +2225,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({
         )}
       </BottomSheet>
 
-      {/* Szuflada Vaul: Prośba "Też byłem" z przełącznikiem Liquid Glass Switch */}
+      {/* Szuflada Vaul: Prośba "Też byłem" */}
       <BottomSheet
         open={!!joinTarget}
         onOpenChange={(o) => !o && setJoinTarget(null)}

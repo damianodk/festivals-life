@@ -125,9 +125,11 @@ export const GlassTabBar: React.FC<GlassTabBarProps> = ({
             type="button"
             role="tab"
             aria-selected={active}
+            aria-label={item.label}
+            title={item.label}
             data-active={active ? "true" : "false"}
             onClick={() => onValueChange(item.value)}
-            className="lg-tabbar-item flex-1"
+            className="lg-tabbar-item flex-1 !min-h-[46px] !py-2.5"
           >
             {active && (
               <motion.span
@@ -136,8 +138,9 @@ export const GlassTabBar: React.FC<GlassTabBarProps> = ({
                 className="lg-tabbar-pill"
               />
             )}
-            <span className="relative z-10 inline-flex items-center justify-center">{item.icon}</span>
-            <span className="relative z-10 leading-none">{item.label}</span>
+            <span className="relative z-10 inline-flex scale-110 items-center justify-center">
+              {item.icon}
+            </span>
           </button>
         );
       })}

@@ -1993,6 +1993,10 @@ export default function App() {
                 onUnfollow={unfollowUser}
                 onOpenConcertMatch={openConcertMatchByUsername}
                 onOpenFriendshipCard={setFriendshipUsername}
+                eventsMeta={eventsMeta}
+                defaultVisibility={defaultVisibility}
+                onUploadEventPhotos={handleUploadEventPhotos}
+                onOpenLiveCamera={openLiveCamera}
                 onOpenSettings={() => switchTab("me")}
               />
             )}
