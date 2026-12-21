@@ -1123,7 +1123,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                           <div className="text-[10px] text-[var(--text-muted)]">km razem</div>
                         </div>
                         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
-                          <div className="truncate font-display text-xs font-extrabold leading-5">
+                          <div className="break-words font-display text-[11px] font-extrabold leading-tight">
                             {favGenre}
                           </div>
                           <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>
@@ -1167,7 +1167,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           return (
             <div className="space-y-4 pb-6">
               {/* Zdjęcie w tle jak cover photo na FB */}
-              <div className="relative h-40 w-full overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] sm:h-48">
+              <div onClick={() => onUploadCrewCover && crewCoverInputRef.current?.click()} className={`relative h-40 w-full overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-2)] sm:h-48 ${onUploadCrewCover ? "cursor-pointer" : ""}`}>
                 {coverUrl ? (
                   <img
                     src={coverUrl}
@@ -1188,7 +1188,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     <button
                       type="button"
                       disabled={uploadingCrewCover}
-                      onClick={() => crewCoverInputRef.current?.click()}
+                      onClick={(e) => { e.stopPropagation(); crewCoverInputRef.current?.click(); }}
                       className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-black/90"
                     >
                       <IconCamera size={14} />
@@ -1201,7 +1201,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     {coverUrl && onRemoveCrewCover && (
                       <button
                         type="button"
-                        onClick={() => onRemoveCrewCover(openedCrew.name)}
+                        onClick={(e) => { e.stopPropagation(); onRemoveCrewCover(openedCrew.name); }}
                         className="grid h-8 w-8 place-items-center rounded-full border border-white/20 bg-black/75 text-red-400 backdrop-blur-md hover:bg-black/90"
                         title="Usuń zdjęcie w tle"
                       >
@@ -1220,13 +1220,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <div className="text-[10px] text-[var(--text-muted)]">Eventy</div>
                 </div>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-                  <div className="tabular-nums font-display text-lg font-extrabold">
+                  <div className="tabular-nums whitespace-nowrap font-display text-sm font-extrabold sm:text-base">
                     {openedCrew.km.toLocaleString("pl-PL")} km
                   </div>
                   <div className="text-[10px] text-[var(--text-muted)]">Wspólny dystans</div>
                 </div>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-                  <div className="truncate font-display text-sm font-extrabold leading-7">
+                  <div className="break-words font-display text-xs font-extrabold leading-tight">
                     {favGenre}
                   </div>
                   <div className="text-[10px] text-[var(--text-muted)]">Top gatunek</div>

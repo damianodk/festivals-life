@@ -65,10 +65,12 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
   const [fetchingSetlist, setFetchingSetlist] = useState(false);
   const [candidates, setCandidates] = useState<SetlistSearchItem[]>([]);
   const [showPicker, setShowPicker] = useState(false);
+  const [manualSetlistLink, setManualSetlistLink] = useState("");
 
   useEffect(() => {
     setCandidates([]);
     setShowPicker(false);
+    setManualSetlistLink("");
     setFetchingSetlist(false);
   }, [concert?.id, open]);
 
@@ -95,7 +97,7 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
       `${concert.artysta} ${concert.miasto || ""} ${concert.rok || ""}`.trim()
     )}`;
 
-  const handleFindSetlist = async () => {
+  const handleFindSetlist = async (directLink?: string) => {
     if (!isCloud) {
       toast.info("Pobieranie setlisty wymaga trybu zalogowanego (Supabase).");
       return;
@@ -103,23 +105,34 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
     setFetchingSetlist(true);
     setShowPicker(true);
     try {
-      const res = await searchSetlistsOnline({
-        artistName: concert.artysta,
-        cityName: concert.miasto || "",
-        year: concert.rok ? String(concert.rok) : "",
-      });
+      const linkTrim = (directLink || "").trim();
+      const res = await searchSetlistsOnline(
+        linkTrim
+          ? { setlistUrl: linkTrim }
+          : {
+              artistName: concert.artysta,
+              cityName: concert.miasto || "",
+              year: concert.rok ? String(concert.rok) : "",
+            }
+      );
       if (res.error) toast.error(res.error);
-      let list = res.results || [];
-      if (list.length === 0 && concert.miasto) {
-        const retry = await searchSetlistsOnline({
-          artistName: concert.artysta,
-          year: concert.rok ? String(concert.rok) : "",
+      const list = res.results || [];
+      if (linkTrim && list.length === 1 && onSaveSetlist) {
+        const cand = list[0];
+        await onSaveSetlist(concert.id, {
+          id: cand.id,
+          url: cand.url,
+          tour: cand.tour,
+          sets: cand.sets,
         });
-        list = retry.results || [];
+        setShowPicker(false);
+        setCandidates([]);
+        setManualSetlistLink("");
+        return;
       }
       setCandidates(list);
-      if (list.length === 0) {
-        toast.info("Nie znaleziono pasującej setlisty w bazie Setlist.fm.");
+      if (list.length === 0 && !res.error) {
+        toast.info("Nie znaleziono automatycznie — wklej link ze strony setlist.fm poniżej.");
       }
     } finally {
       setFetchingSetlist(false);
@@ -291,7 +304,7 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
                 <button
                   type="button"
                   disabled={fetchingSetlist}
-                  onClick={handleFindSetlist}
+                  onClick={() => handleFindSetlist()}
                   className="fl-btn !px-2.5 !py-1 !text-[10px]"
                 >
                   <IconSearch size={12} /> {storedSetlist ? "Zmień" : "Pobierz z Setlist.fm"}
@@ -325,6 +338,7 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
                       sets: cand.sets,
                     });
                     setShowPicker(false);
+    setManualSetlistLink("");
                     setCandidates([]);
                   }}
                   className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-left text-[11px] hover:border-[var(--accent)]"
@@ -384,6 +398,31 @@ export const ConcertDetailSheet: React.FC<ConcertDetailSheetProps> = ({
                 </div>
               ))}
             </div>
+          )}
+
+          {!isPublicView && isCloud && onSaveSetlist && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (manualSetlistLink.trim()) handleFindSetlist(manualSetlistLink);
+              }}
+              className="flex gap-1.5"
+            >
+              <input
+                type="text"
+                value={manualSetlistLink}
+                onChange={(e) => setManualSetlistLink(e.target.value)}
+                placeholder="Lub wklej link z setlist.fm/setlist/..."
+                className="fl-input flex-1 !py-1.5 text-[11px]"
+              />
+              <button
+                type="submit"
+                disabled={fetchingSetlist || !manualSetlistLink.trim()}
+                className="fl-btn !px-2.5 !py-1.5 !text-[10px]"
+              >
+                Importuj link
+              </button>
+            </form>
           )}
 
           {!storedSetlist && !showPicker && !fetchingSetlist && (

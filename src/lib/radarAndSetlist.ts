@@ -38,7 +38,7 @@ export interface SetlistSearchItem {
 
 export interface RadarEventItem {
   id: string;
-  source: "ticketmaster" | "gogiga" | "musicbrainz" | "bandsintown";
+  source: "gogiga" | "kiedykoncert" | "ticketmaster" | "musicbrainz" | "bandsintown";
   sourceLabel: string;
   title: string;
   artist: string;
@@ -142,9 +142,10 @@ export function detectUserGpsLocation(
 }
 
 export async function searchSetlistsOnline(params: {
-  artistName: string;
+  artistName?: string;
   cityName?: string;
   year?: string;
+  setlistUrl?: string;
 }): Promise<{ results: SetlistSearchItem[]; error?: string }> {
   const sb = getSupabase();
   if (!sb) return { results: [], error: "Wymagane połączenie z Supabase." };

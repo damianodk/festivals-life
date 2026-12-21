@@ -262,6 +262,7 @@ export const StartView: React.FC<any> = (props) => {
   const [, setDataRevision] = useState(0);
 
   const [dossierArtist, setDossierArtist] = useState<string | null>(null);
+  const [topArtistsVisible, setTopArtistsVisible] = useState<number>(8);
   const [playingArtist, setPlayingArtist] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -1030,7 +1031,7 @@ export const StartView: React.FC<any> = (props) => {
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {stats.topArtists.slice(0, 8).map((item, idx) => {
+          {stats.topArtists.slice(0, topArtistsVisible).map((item, idx) => {
             const meta = localCache[item.name.toLowerCase()];
             const isThisPlaying = playingArtist === item.name;
             return (
@@ -1087,6 +1088,38 @@ export const StartView: React.FC<any> = (props) => {
             );
           })}
         </div>
+
+        {stats.topArtists.length > 8 && (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            {topArtistsVisible < stats.topArtists.length && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setTopArtistsVisible((n) => Math.min(stats.topArtists.length, n + 8))}
+                  className="fl-btn !rounded-full !px-4 !py-1.5 !text-xs"
+                >
+                  Pokaż więcej artystów (+{Math.min(8, stats.topArtists.length - topArtistsVisible)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTopArtistsVisible(stats.topArtists.length)}
+                  className="fl-btn !rounded-full !px-3.5 !py-1.5 !text-xs text-[var(--text-muted)]"
+                >
+                  Pokaż wszystkich ({stats.topArtists.length})
+                </button>
+              </>
+            )}
+            {topArtistsVisible > 8 && (
+              <button
+                type="button"
+                onClick={() => setTopArtistsVisible(8)}
+                className="fl-btn !rounded-full !px-3.5 !py-1.5 !text-xs text-[var(--text-muted)]"
+              >
+                Zwiń do TOP 8
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 5. Wehikuł Czasu + Rozbudowany Quiz Koncertowy */}

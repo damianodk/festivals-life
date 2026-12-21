@@ -1122,6 +1122,39 @@ export default function App() {
     });
   };
 
+  const handleUploadCrewCover = async (crewName: string, file: File) => {
+    const u = await uploadMediaFile(file, "crew");
+    const next = { ...crewCovers, [crewName]: u.url };
+    setCrewCovers(next);
+    localStorage.setItem("festivals_life_crew_covers_v1", JSON.stringify(next));
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      await sb.from("crew_covers").upsert(
+        {
+          user_id: currentUser.id,
+          crew_name: crewName,
+          cover_path: u.path,
+          cover_url: u.url,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id,crew_name" }
+      );
+    }
+    toast.success("Zaktualizowano zdjęcie w tle ekipy!");
+  };
+
+  const handleRemoveCrewCover = async (crewName: string) => {
+    const next = { ...crewCovers };
+    delete next[crewName];
+    setCrewCovers(next);
+    localStorage.setItem("festivals_life_crew_covers_v1", JSON.stringify(next));
+    const sb = getSupabase();
+    if (storageMode === "supabase" && sb && currentUser) {
+      await sb.from("crew_covers").delete().eq("user_id", currentUser.id).eq("crew_name", crewName);
+    }
+    toast.info("Usunięto zdjęcie w tle ekipy.");
+  };
+
   const handleUploadEventPhotos = async (
     ek: string,
     files: File[],
@@ -1381,14 +1414,16 @@ export default function App() {
       <div className="fl-app-shell mx-auto max-w-[1320px] px-3.5 sm:px-6">
         {/* TOPBAR */}
         <header className="fl-sticky-header mb-4 flex items-center justify-between gap-2.5">
-          <button
+                    <button
             type="button"
             onClick={goHomeReset}
-            className="flex min-w-0 items-center gap-3 text-left"
+            className="flex min-w-0 items-center gap-2.5 text-left"
             title="Wróć na Start i wyczyść filtry"
           >
-            <FestLifeLogo size={36} />
-            <h1 className="whitespace-nowrap font-display text-[15px] font-extrabold tracking-tight sm:text-lg">FEST LIFE</h1>
+            <FestLifeLogo size={30} />
+            <h1 className="whitespace-nowrap font-display text-[15px] font-extrabold tracking-[0.04em] sm:text-base">
+              FEST LIFE
+            </h1>
           </button>
 
           {/* Desktop Center Nav Pill */}
@@ -1421,17 +1456,15 @@ export default function App() {
           </nav>
 
           {/* Right Action Cluster: Spotlight + Dzwoneczek + Awatar + Menu */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+                    <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setCmdkOpen(true)}
-              className="fl-btn !px-2.5 !py-2"
+              className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
               title="Szybkie wyszukiwanie (Ctrl+K / ⌘K)"
+              aria-label="Szukaj"
             >
-              <IconSearch size={16} stroke={1.75} />
-              <span className="hidden items-center gap-1 font-mono text-[11px] text-[var(--text-muted)] lg:inline-flex">
-                <IconCommand size={12} />K
-              </span>
+              <IconSearch size={16} stroke={1.8} />
             </button>
 
             {!isPublicView && storageMode === "supabase" && (
@@ -1441,13 +1474,13 @@ export default function App() {
                   setNotifOpen(true);
                   refreshNotifications();
                 }}
-                className="relative grid h-9 w-9 place-items-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+                className="relative grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
                 title="Powiadomienia i zaproszenia"
                 aria-label="Powiadomienia"
               >
-                <IconBell size={17} stroke={1.75} />
+                <IconBell size={16} stroke={1.8} />
                 {unreadNotifCount > 0 && (
-                  <span className="absolute -right-1 -top-1 grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-[var(--accent-ink,#fff)]">
+                  <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-[var(--accent-ink,#fff)]">
                     {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
                   </span>
                 )}
@@ -1458,7 +1491,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => switchTab("me")}
-                className={`grid h-9 w-9 place-items-center overflow-hidden rounded-xl border font-display text-xs font-extrabold transition-colors ${
+                className={`grid h-9 w-9 place-items-center overflow-hidden rounded-full border font-display text-xs font-extrabold transition-colors ${
                   activeTab === "me"
                     ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
                     : "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-2)]"
@@ -1476,9 +1509,13 @@ export default function App() {
 
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
-                <button type="button" className="fl-btn !px-2.5 !py-2" aria-label="Menu">
-                  <IconMenu2 size={17} stroke={1.75} />
-                  <span className="hidden sm:inline text-xs">Menu</span>
+                <button
+                  type="button"
+                  className="grid h-9 w-9 place-items-center rounded-full border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+                  aria-label="Menu"
+                  title="Menu"
+                >
+                  <IconMenu2 size={17} stroke={1.8} />
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
@@ -1920,6 +1957,8 @@ export default function App() {
                   const cur = eventsMeta[ek] || {};
                   await persistEventMeta(ek, { ...cur, poster: "", poster_path: "" });
                 }}
+                onUploadCrewCover={handleUploadCrewCover}
+                onRemoveCrewCover={handleRemoveCrewCover}
                 onRemovePhoto={async (ek, idx) => {
                   if (!confirm("Usunąć plik?")) return;
                   const cur = eventsMeta[ek] || {};

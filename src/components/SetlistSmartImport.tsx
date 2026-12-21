@@ -98,7 +98,7 @@ export const SetlistSmartImport: React.FC<SetlistSmartImportProps> = ({
           type="text"
           value={artist}
           onChange={(e) => setArtist(e.target.value)}
-          placeholder="Artysta (np. Taco Hemingway, Coldplay)"
+          placeholder="Artysta (np. Skrillex) lub wklej link z setlist.fm"
           className="fl-input text-xs"
         />
         <input
