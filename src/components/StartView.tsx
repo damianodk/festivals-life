@@ -44,6 +44,7 @@ import {
 } from "../lib/concertKind";
 import type { EventMeta } from "../types";
 import { ArtistDossierSheet } from "./ArtistDossierSheet";
+import { KpiExplorerSheet, type KpiModalType } from "./KpiExplorerSheet";
 import { KindToggle } from "./ui/SmoothControls";
 import { InfoTip } from "./ui/InfoTip";
 import { RadarRecommendationsStrip } from "./RadarRecommendationsStrip";
@@ -262,6 +263,7 @@ export const StartView: React.FC<any> = (props) => {
   const [, setDataRevision] = useState(0);
 
   const [dossierArtist, setDossierArtist] = useState<string | null>(null);
+  const [activeKpiModal, setActiveKpiModal] = useState<KpiModalType | null>(null);
   const [topArtistsVisible, setTopArtistsVisible] = useState<number>(8);
   const [playingArtist, setPlayingArtist] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -953,37 +955,86 @@ export const StartView: React.FC<any> = (props) => {
         </section>
       )}
 
-      {/* 2. Skalibrowane KPI */}
+            {/* 2. Skalibrowane KPI — klikalne kafelki otwierające pełne bazy i trasy */}
       <section className="fl-kpi-grid grid grid-cols-2 gap-3 sm:grid-cols-5">
-        <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="text-xs text-[var(--text-muted)]">Koncerty</div>
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal("concerts")}
+          className="fl-surface group cursor-pointer rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--border-strong)] active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <span>Koncerty</span>
+            <IconArrowUpRight size={13} className="opacity-40 transition-opacity group-hover:opacity-100" />
+          </div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.totalConcerts}
           </div>
-        </div>
-        <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="text-xs text-[var(--text-muted)]">Artyści</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal("artists")}
+          className="fl-surface group cursor-pointer rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--border-strong)] active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <span>Artyści</span>
+            <IconArrowUpRight size={13} className="opacity-40 transition-opacity group-hover:opacity-100" />
+          </div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.uniqueArtists}
           </div>
-        </div>
-        <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="text-xs text-[var(--text-muted)]">Festiwale i eventy</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal("events")}
+          className="fl-surface group cursor-pointer rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--border-strong)] active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <span>Festiwale i eventy</span>
+            <IconArrowUpRight size={13} className="opacity-40 transition-opacity group-hover:opacity-100" />
+          </div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.uniqueEvents}
           </div>
-        </div>
-        <div className="fl-surface rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="text-xs text-[var(--text-muted)]">Miasta / Kraje</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveKpiModal("places")}
+          className="fl-surface group cursor-pointer rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--border-strong)] active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <span>Miasta / Kraje</span>
+            <IconArrowUpRight size={13} className="opacity-40 transition-opacity group-hover:opacity-100" />
+          </div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.uniqueCities}{" "}
             <span className="text-base font-normal text-[var(--text-muted)]">
               / {stats.uniqueCountries}
             </span>
           </div>
-        </div>
-        <div className="fl-surface col-span-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:col-span-1">
-          <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]"><span>Muzyczne kilometry</span><InfoTip title="Muzyczne kilometry" description="Szacowany dystans w obie strony (tam i z powrotem) liczony w linii prostej od Twojego Hometown do każdego miasta koncertowego oddalonego o ponad 15 km. Wiele koncertów na jednym festiwalu liczone jest jako jeden wyjazd." /></div>
+        </button>
+
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setActiveKpiModal("routes")}
+          onKeyDown={(e) => e.key === "Enter" && setActiveKpiModal("routes")}
+          className="fl-surface group col-span-2 cursor-pointer rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--border-strong)] active:scale-[0.99] sm:col-span-1"
+        >
+          <div className="flex items-center justify-between gap-1.5 text-xs text-[var(--text-muted)]">
+            <div className="flex items-center gap-1.5">
+              <span>Muzyczne kilometry</span>
+              <span onClick={(e) => e.stopPropagation()}>
+                <InfoTip
+                  title="Muzyczne kilometry"
+                  description="Szacowany dystans w obie strony (tam i z powrotem) liczony w linii prostej od Twojego Hometown do każdego miasta koncertowego oddalonego o ponad 15 km. Wiele koncertów na jednym festiwalu liczone jest jako jeden wyjazd."
+                />
+              </span>
+            </div>
+            <IconArrowUpRight size={13} className="shrink-0 opacity-40 transition-opacity group-hover:opacity-100" />
+          </div>
           <div className="tabular-nums mt-1 font-display text-2xl font-extrabold sm:text-3xl">
             {stats.totalKm.toLocaleString("pl-PL")}{" "}
             <span className="text-sm font-normal text-[var(--text-muted)]">km</span>
@@ -1631,6 +1682,22 @@ export const StartView: React.FC<any> = (props) => {
           )}
         </div>
       </section>
+
+      <KpiExplorerSheet
+        openType={activeKpiModal}
+        onClose={() => setActiveKpiModal(null)}
+        concerts={concerts}
+        allConcerts={allConcerts}
+        eventsMeta={eventsMeta}
+        typeOverrides={typeOverrides}
+        artistsCache={localCache}
+        cityCoords={cityCoords}
+        hometown={props.settings?.hometown || "Poznań"}
+        homeCoords={homeCoords}
+        onOpenArtist={(name) => setDossierArtist(name)}
+        onOpenEvent={props.onOpenEvent}
+        onQuickSearch={onSelectArtist}
+      />
 
       <ArtistDossierSheet
         artistName={dossierArtist}
